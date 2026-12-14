@@ -94,6 +94,21 @@ jobs:
           xcrun simctl spawn "$UDID" launchctl list | grep -i astral | tee "$OUT/alive.txt" || echo "app process not found" | tee "$OUT/alive.txt"
           ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tee "$OUT/crash-reports.txt" || true
 
+      - name: Launch on an iPad simulator and take a screenshot
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          IPAD=$(xcrun simctl list devices available | grep -E "iPad" | head -n 1 | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          xcrun simctl boot "$IPAD" || true
+          xcrun simctl bootstatus "$IPAD" -b
+          xcrun simctl install "$IPAD" "$APP"
+          xcrun simctl launch "$IPAD" "$BID" | tee "$OUT/launch-ipad.txt"
+          sleep 12
+          xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad.png"
+          xcrun simctl spawn "$IPAD" launchctl list | grep -i astral | tee "$OUT/alive-ipad.txt" || echo "app process not found" | tee "$OUT/alive-ipad.txt"
+
       - name: Summary
         if: always()
         run: |
