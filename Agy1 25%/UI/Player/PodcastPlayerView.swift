@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -165,21 +166,21 @@ struct PodcastPlayerContentView: View {
             PodcastSpeedSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isSleepTimerSheetPresented) {
             PodcastSleepTimerSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isEpisodeNotesSheetPresented) {
             PodcastEpisodeNotesSheet(track: track, details: episodeDetails)
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -220,6 +221,7 @@ struct PodcastPlayerContentView: View {
                         Text(details.showName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(tokens.primaryText)
+                            .multilineTextAlignment(.center)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
                         Image(systemName: "chevron.right")
@@ -244,6 +246,7 @@ struct PodcastPlayerContentView: View {
                 Text(showName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(tokens.primaryText)
+                    .multilineTextAlignment(.center)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -261,6 +264,7 @@ struct PodcastPlayerContentView: View {
                         .astralTitleStyle(tokens: tokens)
                         .foregroundColor(tokens.primaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if track.isExplicit {
                         Text("E")
@@ -280,6 +284,7 @@ struct PodcastPlayerContentView: View {
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
 
@@ -305,9 +310,10 @@ struct PodcastPlayerContentView: View {
         VStack(spacing: tokens.spacingSmall) {
             Slider(value: scrubberBinding, in: 0...max(playback.durationSeconds, 1))
                 .tint(activeAccent)
-                .disabled(playback.durationSeconds <= 0)
+                .disabled(playback.durationSeconds <= 0 || playback.isAdPlaying)
                 .accessibilityLabel("Episode playback position")
                 .accessibilityValue("\(elapsedLabel) elapsed, \(remainingAccessibleLabel) remaining")
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Adjusts episode playback position")
 
             HStack {
                 Text(elapsedLabel)
@@ -340,8 +346,10 @@ struct PodcastPlayerContentView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Skip backward 15 seconds")
-            .accessibilityHint("Rewinds the episode by 15 seconds")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Rewinds the episode by 15 seconds")
 
             Spacer(minLength: 0)
 
@@ -353,9 +361,15 @@ struct PodcastPlayerContentView: View {
                         .fill(activeAccent)
                         .frame(width: 64, height: 64)
 
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(tokens.onAccent)
+                    if playback.isBuffering {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(tokens.onAccent)
+                    } else {
+                        Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(tokens.onAccent)
+                    }
                 }
                 .shadow(
                     color: usesGlassPills ? activeAccent.opacity(0.35) : Color.clear,
@@ -366,8 +380,10 @@ struct PodcastPlayerContentView: View {
                 .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-            .accessibilityHint(playback.isPlaying ? "Pauses episode playback" : "Resumes episode playback")
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
+            .accessibilityLabel(playback.isBuffering ? "Buffering" : (playback.isPlaying ? "Pause" : "Play"))
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : (playback.isPlaying ? "Pauses episode playback" : "Resumes episode playback"))
 
             Spacer(minLength: 0)
 
@@ -382,8 +398,10 @@ struct PodcastPlayerContentView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Skip forward 15 seconds")
-            .accessibilityHint("Advances the episode by 15 seconds")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Advances the episode by 15 seconds")
 
             Spacer(minLength: 0)
         }
@@ -424,6 +442,7 @@ struct PodcastPlayerContentView: View {
             Text(playback.playbackSpeed.shortLabel)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
     }
 
@@ -446,6 +465,7 @@ struct PodcastPlayerContentView: View {
                     Text(badge)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             }
         }
@@ -571,11 +591,13 @@ struct PodcastSpeedSheet: View {
                                             Text(speed.shortLabel)
                                                 .font(.body.weight(isSelected ? .semibold : .medium).monospacedDigit())
                                                 .foregroundColor(isSelected ? tokens.accent : tokens.primaryText)
+                                                .multilineTextAlignment(.leading)
 
                                             if speed == .x1_0 {
                                                 Text("Normal")
                                                     .font(.caption)
                                                     .foregroundColor(tokens.secondaryText)
+                                                    .multilineTextAlignment(.leading)
                                             }
                                         }
                                     } else {

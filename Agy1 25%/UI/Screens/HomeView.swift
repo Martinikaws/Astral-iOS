@@ -303,6 +303,7 @@ struct HomeView: View {
                 Text(catalog.homeError != nil ? "Try Again" : "Show All Shelves")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(tokens.onAccent)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .frame(minWidth: 44, minHeight: 44)
@@ -334,8 +335,10 @@ struct HomeView: View {
                 Text("Sample data: preview mode without a signed-in provider.")
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, tokens.spacingSmall)
+            .accessibilityElement(children: .combine)
         } else if catalog.isLoadingHome && !catalog.shelves.isEmpty {
             ProgressView()
                 .progressViewStyle(.circular)

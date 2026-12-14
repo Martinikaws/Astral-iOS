@@ -87,7 +87,7 @@ struct SquaredFloatingTabBar: View {
                 Text(tab.title)
                     .font(.caption2.weight(isSelected ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.6)
             }
             .foregroundColor(isSelected ? tokens.primaryText : tokens.secondaryText)
             .frame(maxWidth: .infinity)
@@ -242,6 +242,7 @@ struct SquaredFloatingMiniPlayer: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(tokens.primaryText)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
 
                         if playback.isAdPlaying {
@@ -261,6 +262,7 @@ struct SquaredFloatingMiniPlayer: View {
                         .font(.caption)
                         .foregroundColor(tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -803,6 +805,7 @@ struct SquaredPlayerOverlayView: View {
                                 Capsule()
                                     .fill(liftedAccent)
                             )
+                            .accessibilityHidden(true)
                     }
                 }
 
@@ -1132,7 +1135,7 @@ struct SquaredPlayerOverlayView: View {
                         Text("Compact")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.65)
                     }
                     .foregroundColor(tokens.primaryText)
                     .padding(.horizontal, 12)
@@ -1200,7 +1203,7 @@ struct SquaredPlayerOverlayView: View {
                                 Capsule()
                                     .fill(liftedAccent)
                             )
-                            .accessibilityLabel("Advertisement")
+                            .accessibilityHidden(true)
                     } else if track.isExplicit {
                         Text("E")
                             .font(.caption2.weight(.bold))
@@ -1265,7 +1268,7 @@ struct SquaredPlayerOverlayView: View {
             .disabled(!playback.supportsShuffleRepeat)
             .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.isShuffled ? "Shuffle on" : "Shuffle off")
-            .accessibilityHint("Toggles shuffle playback")
+            .accessibilityHint(playback.supportsShuffleRepeat ? "Toggles shuffle playback" : "Not available during live playback")
             .accessibilityAddTraits(playback.isShuffled ? .isSelected : [])
 
             Spacer(minLength: 0)
@@ -1349,7 +1352,7 @@ struct SquaredPlayerOverlayView: View {
             .disabled(!playback.supportsShuffleRepeat)
             .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.repeatMode.accessibilityLabel)
-            .accessibilityHint("Cycles repeat mode")
+            .accessibilityHint(playback.supportsShuffleRepeat ? "Cycles repeat mode" : "Not available during live playback")
             .accessibilityAddTraits(isRepeatActive ? .isSelected : [])
         }
     }
@@ -1411,6 +1414,7 @@ struct SquaredPlayerOverlayView: View {
                         ? "\(elapsedText) elapsed, \(remainingAccessibleText) remaining"
                         : "\(elapsedText) of \(trailingText)"
                 )
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Adjusts playback position")
 
             HStack {
                 Text(elapsedText)

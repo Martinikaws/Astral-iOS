@@ -690,22 +690,25 @@ private struct DetailHeroBanner: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(badge.uppercased())
                 .font(.caption2.weight(.bold))
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(.white.opacity(reduceTransparency ? 1.0 : 0.85))
 
             Text(title)
                 .font(.title2)
                 .astralTitleStyle(tokens: tokens)
                 .foregroundColor(.white)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text(subtitle)
                 .font(.subheadline)
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(.white.opacity(reduceTransparency ? 0.95 : 0.85))
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text(trackCount == 1 ? "1 \(itemCountUnit)" : "\(trackCount) \(itemCountUnit)s")
                 .font(.caption)
-                .foregroundColor(.white.opacity(0.75))
+                .foregroundColor(.white.opacity(reduceTransparency ? 0.90 : 0.75))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
@@ -747,8 +750,10 @@ private struct DetailPlaybackActionBar: View {
                     .accessibilityHidden(true)
                 Text("Play")
                     .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
             }
             .foregroundColor(tokens.onAccent)
+            .padding(.horizontal, 12)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
@@ -771,8 +776,10 @@ private struct DetailPlaybackActionBar: View {
                     .accessibilityHidden(true)
                 Text("Shuffle")
                     .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
             }
             .foregroundColor(tokens.primaryText)
+            .padding(.horizontal, 12)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
@@ -846,8 +853,10 @@ private struct DetailMockFooter: View {
                 Text("Sample data: preview mode without a signed-in provider.")
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, tokens.spacingSmall)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -878,9 +887,10 @@ private struct DetailLoadStatus: View {
                     Text("Try Again")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(tokens.onAccent)
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
                                 .fill(tokens.accent)

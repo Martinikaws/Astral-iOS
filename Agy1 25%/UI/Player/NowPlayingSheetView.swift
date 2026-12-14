@@ -176,6 +176,7 @@ struct NowPlayingSheetView: View {
                         .astralTitleStyle(tokens: lookStore.tokens)
                         .foregroundColor(lookStore.tokens.primaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if playback.isAdPlaying {
                         Text("Ad")
@@ -187,7 +188,7 @@ struct NowPlayingSheetView: View {
                                 Capsule()
                                     .fill(lookStore.tokens.accent)
                             )
-                            .accessibilityLabel("Advertisement")
+                            .accessibilityHidden(true)
                     } else if track.isExplicit {
                         Text("E")
                             .font(.caption2.weight(.bold))
@@ -206,12 +207,14 @@ struct NowPlayingSheetView: View {
                     .font(.headline.weight(.regular))
                     .foregroundColor(lookStore.tokens.secondaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if !playback.isAdPlaying && !track.albumTitle.isEmpty {
                     Text(track.albumTitle)
                         .font(.caption)
                         .foregroundColor(lookStore.tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -243,6 +246,7 @@ struct NowPlayingSheetView: View {
                 .accessibilityValue(
                     "\(MockCatalog.formatTime(playback.currentTimeSeconds)) of \(MockCatalog.formatTime(playback.durationSeconds))"
                 )
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Adjusts playback position")
 
             HStack {
                 Text(MockCatalog.formatTime(playback.currentTimeSeconds))
@@ -276,7 +280,7 @@ struct NowPlayingSheetView: View {
             .disabled(!playback.supportsShuffleRepeat)
             .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.isShuffled ? "Shuffle on" : "Shuffle off")
-            .accessibilityHint("Toggles shuffle playback")
+            .accessibilityHint(playback.supportsShuffleRepeat ? "Toggles shuffle playback" : "Not available during live playback")
             .accessibilityAddTraits(playback.isShuffled ? .isSelected : [])
 
             Spacer(minLength: 0)
@@ -359,7 +363,7 @@ struct NowPlayingSheetView: View {
             .disabled(!playback.supportsShuffleRepeat)
             .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.repeatMode.accessibilityLabel)
-            .accessibilityHint("Cycles repeat mode")
+            .accessibilityHint(playback.supportsShuffleRepeat ? "Cycles repeat mode" : "Not available during live playback")
             .accessibilityAddTraits(isRepeatActive ? .isSelected : [])
         }
     }
@@ -486,22 +490,25 @@ struct NowPlayingQueueSheet: View {
                 AstralLookBackdrop()
 
                 if playback.queue.isEmpty {
-                    VStack(spacing: tokens.spacingSmall) {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 32, weight: .medium))
-                            .foregroundColor(tokens.secondaryText)
-                            .accessibilityHidden(true)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: tokens.spacingSmall) {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 32, weight: .medium))
+                                .foregroundColor(tokens.secondaryText)
+                                .accessibilityHidden(true)
 
-                        Text("Queue is Empty")
-                            .font(.headline)
-                            .foregroundColor(tokens.primaryText)
-                            .accessibilityAddTraits(.isHeader)
+                            Text("Queue is Empty")
+                                .font(.headline)
+                                .foregroundColor(tokens.primaryText)
+                                .accessibilityAddTraits(.isHeader)
 
-                        Text("Tracks you play next will appear here.")
-                            .font(.subheadline)
-                            .foregroundColor(tokens.secondaryText)
+                            Text("Tracks you play next will appear here.")
+                                .font(.subheadline)
+                                .foregroundColor(tokens.secondaryText)
+                        }
+                        .padding(tokens.spacingLarge)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(tokens.spacingLarge)
                 } else {
                     VStack(spacing: 0) {
                         if editMode == .active {
@@ -635,11 +642,13 @@ struct NowPlayingQueueSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(isCurrent ? tokens.accent : tokens.primaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .multilineTextAlignment(.leading)
 
                     Text(track.artistName)
                         .font(.caption)
                         .foregroundColor(tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .multilineTextAlignment(.leading)
 
                     if dynamicTypeSize.isAccessibilitySize {
                         Text(track.formattedDuration)

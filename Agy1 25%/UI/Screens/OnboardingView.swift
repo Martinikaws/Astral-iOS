@@ -153,11 +153,16 @@ struct OnboardingView: View {
         }
         .buttonStyle(.plain)
         .disabled(session.isSigningOut)
+        .opacity(session.isSigningOut ? 0.5 : 1.0)
         .accessibilityLabel("Continue with \(provider.displayName)")
         .accessibilityHint(
-            provider.coreSite != nil
-                ? "Opens the \(provider.displayName) sign-in page. \(provider.subtitle)"
-                : "Continues with \(provider.displayName). \(provider.subtitle)"
+            session.isSigningOut
+                ? "Signing out of the previous account, please wait"
+                : (
+                    provider.coreSite != nil
+                        ? "Opens the \(provider.displayName) sign-in page. \(provider.subtitle)"
+                        : "Continues with \(provider.displayName). \(provider.subtitle)"
+                )
         )
     }
 

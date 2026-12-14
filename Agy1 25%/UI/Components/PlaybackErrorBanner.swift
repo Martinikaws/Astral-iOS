@@ -41,6 +41,7 @@ struct PlaybackErrorBanner: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss error")
+                .accessibilityHint("Dismisses this playback error")
             }
             .padding(.leading, tokens.spacingMedium)
             .padding(.vertical, 2)

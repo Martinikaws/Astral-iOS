@@ -518,7 +518,9 @@ struct WordSyncedLyricsView: View {
             Text("Try Again")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(tokens.onAccent)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 18)
+                .padding(.vertical, 8)
                 .frame(minWidth: 44, minHeight: 44)
                 .background(
                     Capsule()
@@ -805,9 +807,9 @@ struct WordSyncedLyricsView: View {
             if isActiveLine {
                 lineColor = accent
             } else if positionMs >= line.endMs {
-                lineColor = tokens.primaryText.opacity(0.76)
+                lineColor = tokens.primaryText.opacity(reduceTransparency ? 0.86 : 0.76)
             } else {
-                lineColor = tokens.primaryText.opacity(0.42)
+                lineColor = tokens.primaryText.opacity(reduceTransparency ? 0.62 : 0.42)
             }
             return Text(line.fullText)
                 .foregroundColor(lineColor)
@@ -818,8 +820,8 @@ struct WordSyncedLyricsView: View {
             ? timeline.activeWordIndex(inLine: lineIndex, atMs: positionMs)
             : nil
         let isPastLine = !isActiveLine && positionMs >= line.endMs
-        let pastColor = isPastLine ? tokens.primaryText.opacity(0.76) : tokens.primaryText
-        let upcomingColor = tokens.primaryText.opacity(0.42)
+        let pastColor = isPastLine ? tokens.primaryText.opacity(reduceTransparency ? 0.86 : 0.76) : tokens.primaryText
+        let upcomingColor = tokens.primaryText.opacity(reduceTransparency ? 0.62 : 0.42)
 
         var combined = Text("")
         var previousEndedWithSpace = false
@@ -946,9 +948,15 @@ struct WordSyncedLyricsView: View {
                     .fill(accent)
                     .frame(width: 44, height: 44)
 
-                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(tokens.onAccent)
+                if playback.isBuffering {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(tokens.onAccent)
+                } else {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(tokens.onAccent)
+                }
             }
             .contentShape(Circle())
             .accessibilityHidden(true)
@@ -956,8 +964,8 @@ struct WordSyncedLyricsView: View {
         .buttonStyle(.plain)
         .disabled(playback.isAdPlaying)
         .opacity(playback.isAdPlaying ? 0.45 : 1.0)
-        .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-        .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+        .accessibilityLabel(playback.isBuffering ? "Buffering" : (playback.isPlaying ? "Pause" : "Play"))
+        .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : (playback.isPlaying ? "Pauses playback" : "Resumes playback"))
     }
 
     private func timeIndicator(

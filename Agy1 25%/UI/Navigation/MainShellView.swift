@@ -16,7 +16,7 @@ struct MainShellView: View {
 
     private var floatingChromeInsetHeight: CGFloat {
         if dynamicTypeSize.isAccessibilitySize {
-            return playback.currentTrack != nil ? 192 : 104
+            return playback.currentTrack != nil ? 256 : 112
         }
         return playback.currentTrack != nil ? 144 : 76
     }

@@ -163,8 +163,10 @@ struct SearchView: View {
                     : "Genres run a song search on your connected music service.")
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, tokens.spacingSmall)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -345,9 +347,10 @@ struct SearchView: View {
                 Text("Try Again")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(tokens.onAccent)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .background(
                         RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
                             .fill(tokens.accent)
@@ -376,12 +379,14 @@ struct SearchView: View {
                 .astralTitleStyle(tokens: tokens)
                 .foregroundColor(tokens.primaryText)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
             Text("Try searching for another song, album, or playlist.")
                 .font(.subheadline)
                 .foregroundColor(tokens.secondaryText)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 query = ""
@@ -389,9 +394,10 @@ struct SearchView: View {
                 Text("Clear Search")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(tokens.onAccent)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .background(
                         RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
                             .fill(tokens.accent)

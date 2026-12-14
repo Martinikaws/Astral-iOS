@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -14,6 +15,7 @@ struct AstralArtworkView: View {
 
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(
         url: URL? = nil,
@@ -105,11 +107,16 @@ struct AstralArtworkView: View {
 
     private var fallbackGradient: some View {
         LinearGradient(
-            colors: [
-                Color(hex: accentHex),
-                Color(hex: accentHex, alpha: 0.72),
-                lookStore.tokens.elevatedSurface
-            ],
+            colors: reduceTransparency
+                ? [
+                    Color(hex: accentHex),
+                    lookStore.tokens.resolvedElevatedSurface(reduceTransparency: true)
+                ]
+                : [
+                    Color(hex: accentHex),
+                    Color(hex: accentHex, alpha: 0.72),
+                    lookStore.tokens.elevatedSurface
+                ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )

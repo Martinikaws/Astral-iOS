@@ -193,7 +193,7 @@ struct LibraryView: View {
         Button {
             action()
         } label: {
-            HStack(spacing: tokens.spacingMedium) {
+            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: tokens.spacingMedium) {
                 ZStack {
                     RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
                         .fill(accentColor)
@@ -247,6 +247,7 @@ struct LibraryView: View {
                     : "Your provider library is not connected yet. Liked Songs and Recently Played above work for songs you play in Astral.")
                     .font(.subheadline)
                     .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(tokens.spacingMedium)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .astralCardChrome(tokens: tokens)
@@ -377,8 +378,10 @@ struct LibraryView: View {
                 Text("Sample library entries: preview mode without a signed-in provider.")
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, tokens.spacingSmall)
+            .accessibilityElement(children: .combine)
         }
     }
 }

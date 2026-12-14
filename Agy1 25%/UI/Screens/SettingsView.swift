@@ -79,7 +79,7 @@ struct SettingsView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(account.displayName), \(account.handle)")
+        .accessibilityLabel(account.handle.isEmpty ? account.displayName : "\(account.displayName), \(account.handle)")
         .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
         .listRowSeparatorTint(tokens.hairline)
     }

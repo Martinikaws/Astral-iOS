@@ -74,6 +74,7 @@ struct MiniPlayerBar: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(lookStore.tokens.primaryText)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .multilineTextAlignment(.leading)
 
                         if playback.isAdPlaying {
                             Text("Ad")
@@ -92,6 +93,7 @@ struct MiniPlayerBar: View {
                         .font(.caption)
                         .foregroundColor(lookStore.tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .multilineTextAlignment(.leading)
                 }
 
                 Spacer(minLength: 0)
