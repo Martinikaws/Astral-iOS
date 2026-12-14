@@ -45,12 +45,14 @@ jobs:
       SPEC_DIR: "Agy2 25%/Build"
       SCHEME: "Astral"
       CONFIGURATION: "Release"
-      BUILD_DIR: "${{ runner.temp }}/astral-ios-build"
       IPA_NAME: "Astral-unsigned.ipa"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Set build dir
+        run: echo "BUILD_DIR=$RUNNER_TEMP/astral-ios-build" >> "$GITHUB_ENV"
 
       - name: Inspect toolchain versions
         run: |
