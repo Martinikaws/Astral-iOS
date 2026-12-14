@@ -101,15 +101,13 @@ struct NowPlayingSheetView: View {
             NowPlayingQueueSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
         .sheet(isPresented: $isLyricsPresented) {
             NowPlayingLyricsSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
     }
 
@@ -485,7 +483,7 @@ struct NowPlayingQueueSheet: View {
     private var tokens: AstralLookTokens { lookStore.tokens }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -560,17 +558,17 @@ struct NowPlayingQueueSheet: View {
                             }
                         }
                         .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
+                        .astralHideScrollContentBackground()
                         .environment(\.editMode, $editMode)
                     }
                 }
             }
             .navigationTitle("Up Next")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar()
             .toolbar {
-                if !playback.queue.isEmpty {
-                    ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if !playback.queue.isEmpty {
                         Button(editMode == .active ? "Finish" : "Reorder") {
                             let nextMode: EditMode = editMode == .active ? .inactive : .active
                             if reduceMotion {
@@ -589,7 +587,8 @@ struct NowPlayingQueueSheet: View {
                         )
                     }
                 }
-
+            }
+            .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {
                         dismiss()
@@ -684,22 +683,14 @@ struct NowPlayingQueueSheet: View {
                 : "Use actions to reorder or remove \(track.title)"
         )
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .accessibilityActions {
-            if canMoveUp {
-                Button("Move Up") {
-                    playback.moveQueueItemUp(at: index)
-                }
-            }
-            if canMoveDown {
-                Button("Move Down") {
-                    playback.moveQueueItemDown(at: index)
-                }
-            }
-            if canRemove {
-                Button("Remove from Queue") {
-                    playback.removeQueueItem(at: index)
-                }
-            }
+        .astralConditionalAccessibilityAction(canMoveUp, named: "Move Up") {
+            playback.moveQueueItemUp(at: index)
+        }
+        .astralConditionalAccessibilityAction(canMoveDown, named: "Move Down") {
+            playback.moveQueueItemDown(at: index)
+        }
+        .astralConditionalAccessibilityAction(canRemove, named: "Remove from Queue") {
+            playback.removeQueueItem(at: index)
         }
     }
 }
@@ -716,7 +707,7 @@ struct NowPlayingLyricsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -724,7 +715,7 @@ struct NowPlayingLyricsSheet: View {
             }
             .navigationTitle("Lyrics")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {

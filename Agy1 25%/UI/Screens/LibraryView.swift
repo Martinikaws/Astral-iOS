@@ -74,7 +74,7 @@ struct LibraryView: View {
         }
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.large)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

@@ -26,11 +26,11 @@ struct SettingsView: View {
                 aboutSection
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .astralHideScrollContentBackground()
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
     }
 
     private var accountSection: some View {

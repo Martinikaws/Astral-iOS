@@ -493,15 +493,13 @@ struct SquaredPlayerOverlayView: View {
             NowPlayingQueueSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
         .sheet(isPresented: $isLyricsPresented) {
             NowPlayingLyricsSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
     }
 

@@ -96,13 +96,11 @@ struct TrackRowView: View {
             .accessibilityLabel(rowAccessibilityLabel)
             .accessibilityHint("Plays \(track.title)")
             .accessibilityAddTraits(isCurrentTrack ? .isSelected : [])
-            .accessibilityActions {
-                Button("Play Next") {
-                    playback.playNext(track)
-                }
-                Button("Add to Queue") {
-                    playback.addToQueue(track)
-                }
+            .accessibilityAction(named: Text("Play Next")) {
+                playback.playNext(track)
+            }
+            .accessibilityAction(named: Text("Add to Queue")) {
+                playback.addToQueue(track)
             }
 
             if isPodcast {
@@ -308,7 +306,7 @@ struct CollectionDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .task(id: reloadNonce) {
             await loadTracks()
         }
@@ -433,7 +431,7 @@ struct ArtistDetailView: View {
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .task(id: reloadNonce) {
             await loadTracks()
         }
@@ -528,7 +526,7 @@ struct CategoryDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .task(id: reloadNonce) {
             await loadTracks()
         }
@@ -591,7 +589,7 @@ struct SimpleDestinationView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
     }
 }
 

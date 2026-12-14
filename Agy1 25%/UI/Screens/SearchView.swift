@@ -68,7 +68,7 @@ struct SearchView: View {
                         .padding(.bottom, tokens.spacingLarge)
                     }
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .astralScrollDismissesKeyboardInteractively()
                 .onChange(of: router.searchScrollToTopToken) { token in
                     guard token != 0 else { return }
                     if reduceMotion {
@@ -83,7 +83,7 @@ struct SearchView: View {
         }
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .searchable(text: $query, prompt: "Songs, albums, playlists")
         .task(id: key) {
             await runSearch(key: key)

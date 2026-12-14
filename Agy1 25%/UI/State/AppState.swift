@@ -48,9 +48,9 @@ enum AppRoute: Hashable {
 @MainActor
 final class AppRouter: ObservableObject {
     @Published var selectedTab: AppTab = .home
-    @Published var homePath = NavigationPath()
-    @Published var searchPath = NavigationPath()
-    @Published var libraryPath = NavigationPath()
+    @Published var homePath: [AppRoute] = []
+    @Published var searchPath: [AppRoute] = []
+    @Published var libraryPath: [AppRoute] = []
     @Published var isNowPlayingPresented: Bool = false
     @Published var homeScrollToTopToken: Int = 0
     @Published var searchScrollToTopToken: Int = 0
@@ -100,11 +100,11 @@ final class AppRouter: ObservableObject {
     func popToRoot(tab: AppTab) {
         switch tab {
         case .home:
-            homePath = NavigationPath()
+            homePath = []
         case .search:
-            searchPath = NavigationPath()
+            searchPath = []
         case .library:
-            libraryPath = NavigationPath()
+            libraryPath = []
         }
     }
 
@@ -119,9 +119,9 @@ final class AppRouter: ObservableObject {
     func reset() {
         selectedTab = .home
         isNowPlayingPresented = false
-        homePath = NavigationPath()
-        searchPath = NavigationPath()
-        libraryPath = NavigationPath()
+        homePath = []
+        searchPath = []
+        libraryPath = []
         homeScrollToTopToken = 0
         searchScrollToTopToken = 0
         libraryScrollToTopToken = 0

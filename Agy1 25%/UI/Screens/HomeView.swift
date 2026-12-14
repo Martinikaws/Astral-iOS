@@ -97,7 +97,7 @@ struct HomeView: View {
         }
         .navigationTitle(catalog.greeting)
         .navigationBarTitleDisplayMode(.large)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .astralDarkNavigationBar()
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

@@ -96,7 +96,7 @@ private struct ProviderSignInContent: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -110,9 +110,9 @@ private struct ProviderSignInContent: View {
             }
             .navigationTitle("Sign in to \(provider.displayName)")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar(
+                background: tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency)
+            )
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cancel") {
@@ -123,7 +123,8 @@ private struct ProviderSignInContent: View {
                     .accessibilityLabel("Cancel sign-in")
                     .accessibilityHint("Closes the \(provider.displayName) sign-in sheet")
                 }
-
+            }
+            .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         core.beginSignIn()

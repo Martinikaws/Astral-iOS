@@ -166,22 +166,19 @@ struct PodcastPlayerContentView: View {
             PodcastSpeedSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
         .sheet(isPresented: $isSleepTimerSheetPresented) {
             PodcastSleepTimerSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
         .sheet(isPresented: $isEpisodeNotesSheetPresented) {
             PodcastEpisodeNotesSheet(track: track, details: episodeDetails)
                 .environmentObject(playback)
                 .environmentObject(lookStore)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .astralMediumLargeSheetPresentation()
         }
     }
 
@@ -213,8 +210,8 @@ struct PodcastPlayerContentView: View {
             } label: {
                 VStack(spacing: 2) {
                     Text("PLAYING FROM SHOW")
-                        .font(.caption2.weight(.bold))
                         .tracking(0.8)
+                        .font(.caption2.weight(.bold))
                         .foregroundColor(tokens.secondaryText)
 
                     HStack(spacing: 4) {
@@ -239,8 +236,8 @@ struct PodcastPlayerContentView: View {
         } else {
             VStack(spacing: 2) {
                 Text("PLAYING FROM SHOW")
-                    .font(.caption2.weight(.bold))
                     .tracking(0.8)
+                    .font(.caption2.weight(.bold))
                     .foregroundColor(tokens.secondaryText)
 
                 Text(showName)
@@ -572,7 +569,7 @@ struct PodcastSpeedSheet: View {
     private var tokens: AstralLookTokens { lookStore.tokens }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -643,7 +640,7 @@ struct PodcastSpeedSheet: View {
             }
             .navigationTitle("Playback Speed")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {
@@ -670,7 +667,7 @@ struct PodcastSleepTimerSheet: View {
     private var tokens: AstralLookTokens { lookStore.tokens }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -721,7 +718,7 @@ struct PodcastSleepTimerSheet: View {
             }
             .navigationTitle("Sleep Timer")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {
@@ -759,7 +756,7 @@ struct PodcastEpisodeNotesSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AstralModalNavigationView {
             ZStack {
                 AstralLookBackdrop()
 
@@ -798,7 +795,7 @@ struct PodcastEpisodeNotesSheet: View {
             }
             .navigationTitle("Episode Notes")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .astralDarkNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {

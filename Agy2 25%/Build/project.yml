@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Status: unbuilt (written without Xcode / macOS; not yet run through xcodegen or xcodebuild)
 #
-# Astral iOS port — single-target XcodeGen specification (iOS 16.0+).
+# Astral iOS port — single-target XcodeGen specification (iOS 15.0+).
 # Location: Agy2 25%/Build/project.yml
 #
 # Usage on macOS (from the folder containing this file, or via --spec/--project):
@@ -39,13 +39,13 @@ options:
   # TODO (human decision): Change bundleIdPrefix and PRODUCT_BUNDLE_IDENTIFIER from com.example.
   bundleIdPrefix: com.example
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "15.0"
 
 targets:
   Astral:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "15.0"
 
     # App-target Swift sources across all four client folders.
     # Every Tests folder and every Package.swift is excluded (both by selecting source
@@ -132,7 +132,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.astral
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
-        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         # Swift 5 language mode (compiles Swift 5.9/5.10 syntax without Swift 6 strict-concurrency
         # hard errors). TODO: verify in current Xcode docs and raise to "6.0" after audit fixes.
         SWIFT_VERSION: "5.0"

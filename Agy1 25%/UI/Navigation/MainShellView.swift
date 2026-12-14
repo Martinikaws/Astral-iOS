@@ -71,35 +71,32 @@ struct MainShellView: View {
     private var activeSquaredTabStack: some View {
         ZStack {
             squaredTabStack(for: .home) {
-                NavigationStack(path: $router.homePath) {
+                AstralNavigationHost(path: $router.homePath) {
                     HomeView()
-                        .navigationDestination(for: AppRoute.self) { route in
-                            destinationView(for: route)
-                                .toolbarColorScheme(.dark, for: .navigationBar)
-                        }
-                        .toolbarColorScheme(.dark, for: .navigationBar)
+                        .astralDarkNavigationBar()
+                } destination: { route in
+                    destinationView(for: route)
+                        .astralDarkNavigationBar()
                 }
             }
 
             squaredTabStack(for: .search) {
-                NavigationStack(path: $router.searchPath) {
+                AstralNavigationHost(path: $router.searchPath) {
                     SearchView()
-                        .navigationDestination(for: AppRoute.self) { route in
-                            destinationView(for: route)
-                                .toolbarColorScheme(.dark, for: .navigationBar)
-                        }
-                        .toolbarColorScheme(.dark, for: .navigationBar)
+                        .astralDarkNavigationBar()
+                } destination: { route in
+                    destinationView(for: route)
+                        .astralDarkNavigationBar()
                 }
             }
 
             squaredTabStack(for: .library) {
-                NavigationStack(path: $router.libraryPath) {
+                AstralNavigationHost(path: $router.libraryPath) {
                     LibraryView()
-                        .navigationDestination(for: AppRoute.self) { route in
-                            destinationView(for: route)
-                                .toolbarColorScheme(.dark, for: .navigationBar)
-                        }
-                        .toolbarColorScheme(.dark, for: .navigationBar)
+                        .astralDarkNavigationBar()
+                } destination: { route in
+                    destinationView(for: route)
+                        .astralDarkNavigationBar()
                 }
             }
         }
@@ -119,60 +116,51 @@ struct MainShellView: View {
 
     private var standardTabShellView: some View {
         TabView(selection: tabSelectionBinding) {
-            NavigationStack(path: $router.homePath) {
+            AstralNavigationHost(path: $router.homePath) {
                 HomeView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+                    .astralDarkNavigationBar()
+            } destination: { route in
+                destinationView(for: route)
+                    .astralDarkNavigationBar()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
             }
-            .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
-            .toolbarBackground(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency), for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
+            .astralDarkTabBarChrome(background: lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
             .tabItem {
                 Label(AppTab.home.title, systemImage: AppTab.home.systemImage)
                     .accessibilityLabel(AppTab.home.title)
             }
             .tag(AppTab.home)
 
-            NavigationStack(path: $router.searchPath) {
+            AstralNavigationHost(path: $router.searchPath) {
                 SearchView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+                    .astralDarkNavigationBar()
+            } destination: { route in
+                destinationView(for: route)
+                    .astralDarkNavigationBar()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
             }
-            .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
-            .toolbarBackground(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency), for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
+            .astralDarkTabBarChrome(background: lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
             .tabItem {
                 Label(AppTab.search.title, systemImage: AppTab.search.systemImage)
                     .accessibilityLabel(AppTab.search.title)
             }
             .tag(AppTab.search)
 
-            NavigationStack(path: $router.libraryPath) {
+            AstralNavigationHost(path: $router.libraryPath) {
                 LibraryView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+                    .astralDarkNavigationBar()
+            } destination: { route in
+                destinationView(for: route)
+                    .astralDarkNavigationBar()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
             }
-            .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
-            .toolbarBackground(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency), for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
+            .astralDarkTabBarChrome(background: lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
             .tabItem {
                 Label(AppTab.library.title, systemImage: AppTab.library.systemImage)
                     .accessibilityLabel(AppTab.library.title)

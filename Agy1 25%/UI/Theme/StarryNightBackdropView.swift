@@ -346,8 +346,10 @@ extension View {
             )
         )
     }
+}
 
-    func astralTitleStyle(tokens: AstralLookTokens) -> some View {
+extension Text {
+    func astralTitleStyle(tokens: AstralLookTokens) -> Text {
         self
             .fontWeight(tokens.titleWeight)
             .tracking(tokens.titleTracking)
