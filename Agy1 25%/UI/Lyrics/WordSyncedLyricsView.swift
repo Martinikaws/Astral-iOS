@@ -1,10 +1,19 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
 struct WordSyncedLyricsView: View {
-    let provider: any LyricsTimelineProviding
+    private enum LyricsLoadState: Equatable {
+        case idle
+        case loading
+        case loaded(LyricsDisplayTimeline)
+        case unavailable
+        case failed(String)
+    }
+
+    let customProvider: (any LyricsTimelineProviding)?
 
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
@@ -14,17 +23,32 @@ struct WordSyncedLyricsView: View {
 
     @State private var showTranslations: Bool = false
     @State private var isAutoScrollEnabled: Bool = true
+    @State private var loadState: LyricsLoadState = .idle
+    @State private var loadedTrackID: String?
+    @State private var reloadNonce: Int = 0
 
-    init(provider: any LyricsTimelineProviding = MockLyricsTimelineProvider()) {
-        self.provider = provider
+    init(provider: (any LyricsTimelineProviding)? = nil) {
+        self.customProvider = provider
+    }
+
+    private var activeProvider: any LyricsTimelineProviding {
+        customProvider ?? (playback.isLive ? LiveLyricsTimelineProvider.shared : MockLyricsTimelineProvider())
     }
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
     private var currentTrack: TrackItem? { playback.currentTrack }
 
+    private var lyricsLoadKey: String {
+        "\(currentTrack?.id ?? "")|\(playback.isLive)|\(reloadNonce)"
+    }
+
     private var timeline: LyricsDisplayTimeline? {
-        currentTrack.flatMap { provider.timeline(for: $0) }
+        guard !playback.isAdPlaying, let track = currentTrack else { return nil }
+        if loadedTrackID == track.id, case .loaded(let loaded) = loadState {
+            return loaded
+        }
+        return activeProvider.timeline(for: track)
     }
 
     private var currentPositionMs: Int64 {
@@ -71,9 +95,91 @@ struct WordSyncedLyricsView: View {
                 bottomControlBar(track: track, timeline: resolvedTimeline, accent: accent)
             }
         }
+        .task(id: lyricsLoadKey) {
+            await loadLyricsForCurrentTrack()
+        }
         .onChange(of: currentTrack?.id) { _ in
             isAutoScrollEnabled = true
         }
+    }
+
+    private func loadLyricsForCurrentTrack() async {
+        guard let track = currentTrack else {
+            loadedTrackID = nil
+            loadState = .idle
+            return
+        }
+        if track.isPodcastEpisode {
+            loadedTrackID = track.id
+            loadState = .unavailable
+            return
+        }
+        let provider = activeProvider
+        if let immediate = provider.timeline(for: track) {
+            loadedTrackID = track.id
+            loadState = (!immediate.instrumental && immediate.isEmpty) ? .unavailable : .loaded(immediate)
+            return
+        }
+
+        let targetID = track.id
+        loadedTrackID = targetID
+        loadState = .loading
+
+        let queryTrack: TrackItem
+        if track.durationSeconds <= 0 && playback.durationSeconds > 0 {
+            queryTrack = TrackItem(
+                id: track.id,
+                title: track.title,
+                artistName: track.artistName,
+                albumTitle: track.albumTitle,
+                durationSeconds: Int(playback.durationSeconds.rounded()),
+                isExplicit: track.isExplicit,
+                accentHex: track.accentHex,
+                artworkURL: track.artworkURL
+            )
+        } else {
+            queryTrack = track
+        }
+
+        do {
+            let fetched = try await provider.loadTimeline(for: queryTrack)
+            guard !Task.isCancelled, currentTrack?.id == targetID else { return }
+            loadedTrackID = targetID
+            if let fetched, fetched.instrumental || !fetched.isEmpty {
+                loadState = .loaded(fetched)
+            } else {
+                loadState = .unavailable
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, currentTrack?.id == targetID else { return }
+            loadedTrackID = targetID
+            loadState = .failed(Self.friendlyErrorMessage(for: error))
+        }
+    }
+
+    private func retryLoad() {
+        guard let trackID = currentTrack?.id else { return }
+        let provider = activeProvider
+        Task { @MainActor in
+            await provider.invalidateCache(forTrackID: trackID)
+            reloadNonce += 1
+        }
+    }
+
+    private static func friendlyErrorMessage(for error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet:
+                return "You appear to be offline. Check your connection and try again."
+            case .timedOut:
+                return "The lyrics service timed out. Try again in a moment."
+            default:
+                break
+            }
+        }
+        return "Could not reach the lyrics providers right now. Try again in a moment."
     }
 
     // MARK: - Header Info Strip
@@ -241,16 +347,120 @@ struct WordSyncedLyricsView: View {
         timeline: LyricsDisplayTimeline?,
         accent: Color
     ) -> some View {
-        if let timeline, timeline.instrumental {
+        if playback.isAdPlaying {
+            adStateView(accent: accent)
+        } else if let timeline, timeline.instrumental {
             instrumentalStateView(accent: accent)
         } else if let timeline, !timeline.isEmpty {
             lyricsScrollView(timeline: timeline, accent: accent)
+        } else if let track, !track.isPodcastEpisode,
+                  loadedTrackID != track.id || loadState == .loading {
+            loadingStateView(accent: accent)
+        } else if let track, loadedTrackID == track.id, case .failed(let message) = loadState {
+            errorStateView(message: message, accent: accent)
         } else {
-            emptyStateView(isPodcast: track?.isPodcastEpisode == true, accent: accent)
+            emptyStateView(
+                isPodcast: track?.isPodcastEpisode == true,
+                canRetry: track != nil && track?.isPodcastEpisode != true && playback.isLive,
+                accent: accent
+            )
         }
     }
 
-    private func emptyStateView(isPodcast: Bool, accent: Color) -> some View {
+    private func loadingStateView(accent: Color) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: tokens.spacingMedium) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(accent)
+                    .scaleEffect(1.15)
+                    .accessibilityHidden(true)
+
+                Text("Searching for Lyrics…")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+
+                Text("Checking synced and plain lyrics providers for this track.")
+                    .font(.body)
+                    .foregroundColor(tokens.secondaryText)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(tokens.spacingLarge)
+            .frame(maxWidth: .infinity)
+            .astralCardChrome(
+                tokens: tokens,
+                fill: reduceTransparency ? tokens.resolvedElevatedSurface(reduceTransparency: true) : tokens.surface
+            )
+            .padding(tokens.spacingLarge)
+        }
+    }
+
+    private func adStateView(accent: Color) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: tokens.spacingMedium) {
+                Image(systemName: "megaphone")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundColor(accent)
+                    .accessibilityHidden(true)
+
+                Text("Lyrics Unavailable During Ads")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+
+                Text("Lyrics will return automatically once your track resumes.")
+                    .font(.body)
+                    .foregroundColor(tokens.secondaryText)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(tokens.spacingLarge)
+            .frame(maxWidth: .infinity)
+            .astralCardChrome(
+                tokens: tokens,
+                fill: reduceTransparency ? tokens.resolvedElevatedSurface(reduceTransparency: true) : tokens.surface
+            )
+            .padding(tokens.spacingLarge)
+        }
+    }
+
+    private func errorStateView(message: String, accent: Color) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: tokens.spacingMedium) {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundColor(accent)
+                    .accessibilityHidden(true)
+
+                Text("Could Not Load Lyrics")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+
+                Text(message)
+                    .font(.body)
+                    .foregroundColor(tokens.secondaryText)
+                    .multilineTextAlignment(.center)
+
+                retryLyricsButton(accent: accent)
+            }
+            .padding(tokens.spacingLarge)
+            .frame(maxWidth: .infinity)
+            .astralCardChrome(
+                tokens: tokens,
+                fill: reduceTransparency ? tokens.resolvedElevatedSurface(reduceTransparency: true) : tokens.surface
+            )
+            .padding(tokens.spacingLarge)
+        }
+    }
+
+    private func emptyStateView(isPodcast: Bool, canRetry: Bool, accent: Color) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: tokens.spacingMedium) {
                 Image(systemName: "quote.bubble")
@@ -273,6 +483,10 @@ struct WordSyncedLyricsView: View {
                 .font(.body)
                 .foregroundColor(tokens.secondaryText)
                 .multilineTextAlignment(.center)
+
+                if canRetry {
+                    retryLyricsButton(accent: accent)
+                }
             }
             .padding(tokens.spacingLarge)
             .frame(maxWidth: .infinity)
@@ -282,6 +496,26 @@ struct WordSyncedLyricsView: View {
             )
             .padding(tokens.spacingLarge)
         }
+    }
+
+    private func retryLyricsButton(accent: Color) -> some View {
+        Button {
+            retryLoad()
+        } label: {
+            Text("Try Again")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(tokens.onAccent)
+                .padding(.horizontal, 18)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(
+                    Capsule()
+                        .fill(accent)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Try again")
+        .accessibilityHint("Searches lyrics providers again for the current track")
     }
 
     private func instrumentalStateView(accent: Color) -> some View {
@@ -707,6 +941,8 @@ struct WordSyncedLyricsView: View {
             .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
+        .disabled(playback.isAdPlaying)
+        .opacity(playback.isAdPlaying ? 0.45 : 1.0)
         .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
         .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
     }

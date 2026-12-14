@@ -250,6 +250,165 @@ enum LyricsDisplayInterludeTiming {
 /// Small local protocol supplying a lyrics timeline for the currently playing track.
 protocol LyricsTimelineProviding: Sendable {
     func timeline(for track: TrackItem) -> LyricsDisplayTimeline?
+    func loadTimeline(for track: TrackItem) async throws -> LyricsDisplayTimeline?
+    func invalidateCache(forTrackID trackID: String) async
+}
+
+extension LyricsTimelineProviding {
+    func loadTimeline(for track: TrackItem) async throws -> LyricsDisplayTimeline? {
+        timeline(for: track)
+    }
+
+    func invalidateCache(forTrackID trackID: String) async {}
+}
+
+// MARK: - Live Provider Chain Adapter (Agy2 LyricsProviderChain -> UI LyricsDisplayTimeline)
+
+extension LyricsDisplayLetter {
+    init(from letter: LyricsLetter) {
+        self.init(char: letter.char, startMs: letter.startMs, endMs: letter.endMs)
+    }
+}
+
+extension LyricsDisplayWord {
+    init(from word: LyricsWord) {
+        self.init(
+            text: word.text,
+            startMs: word.startMs,
+            endMs: word.endMs,
+            isPartOfWord: word.isPartOfWord,
+            isLetterGroup: word.isLetterGroup,
+            letters: word.letters.map(LyricsDisplayLetter.init(from:)),
+            romanizedText: word.romanizedText,
+            translatedText: word.translatedText,
+            syllables: word.syllables.map(LyricsDisplayWord.init(from:))
+        )
+    }
+}
+
+extension LyricsDisplayTimeline {
+    /// Adapts a pure-Swift `LyricsTimeline` from `LyricsProviderChain` into a UI display timeline,
+    /// applying held-word letter synthesis and instrumental interlude insertion for synced lyrics.
+    init(from timeline: LyricsTimeline, trackID: String) {
+        let displaySyncType = LyricsDisplaySyncType(rawValue: timeline.syncType.rawValue) ?? .static
+        let normalizedLines: [LyricsLine]
+        if !timeline.instrumental && timeline.isSynced && !timeline.lines.isEmpty {
+            let lettered = timeline.isWordSynced
+                ? LyricsTimelineBuilder.synthesizeLetters(in: timeline.lines)
+                : timeline.lines
+            normalizedLines = LyricsTimelineBuilder.buildDisplayTimeline(lines: lettered)
+        } else {
+            normalizedLines = timeline.lines
+        }
+
+        let mappedLines = normalizedLines.enumerated().map { index, line in
+            let role = LyricsDisplayLineRole(rawValue: line.role.rawValue) ?? .lead
+            return LyricsDisplayLine(
+                id: "\(trackID)#\(index)#\(line.startMs)",
+                words: line.words.map(LyricsDisplayWord.init(from:)),
+                startMs: line.startMs,
+                endMs: line.endMs,
+                agent: line.agent,
+                role: role,
+                groupId: line.groupId,
+                oppositeAligned: line.oppositeAligned,
+                lineTimed: line.lineTimed,
+                translation: line.translation,
+                untimed: line.untimed
+            )
+        }
+
+        self.init(
+            lines: mappedLines,
+            syncType: displaySyncType,
+            provider: timeline.provider,
+            language: timeline.language,
+            instrumental: timeline.instrumental
+        )
+    }
+}
+
+/// Live lyrics provider backed by `LyricsProviderChain.fullChain()`
+/// (Spicy Lyrics -> AMLL TTML DB -> LRCMux -> Unison -> LRCLIB) with bounded in-memory caching.
+actor LiveLyricsTimelineProvider: LyricsTimelineProviding {
+    static let shared = LiveLyricsTimelineProvider()
+
+    private enum CacheEntry {
+        case found(LyricsDisplayTimeline)
+        case notFound
+    }
+
+    private let chain: LyricsProviderChain
+    private let maxCacheEntries: Int
+    private var cache: [String: CacheEntry] = [:]
+    private var cacheOrder: [String] = []
+
+    init(
+        chain: LyricsProviderChain = LyricsProviderChain.fullChain(),
+        maxCacheEntries: Int = 64
+    ) {
+        self.chain = chain
+        self.maxCacheEntries = max(1, maxCacheEntries)
+    }
+
+    nonisolated func timeline(for track: TrackItem) -> LyricsDisplayTimeline? {
+        nil
+    }
+
+    func invalidateCache(forTrackID trackID: String) {
+        cache.removeValue(forKey: trackID)
+        cacheOrder.removeAll { $0 == trackID }
+    }
+
+    func loadTimeline(for track: TrackItem) async throws -> LyricsDisplayTimeline? {
+        guard !track.isPodcastEpisode else { return nil }
+        let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !artist.isEmpty else { return nil }
+
+        if let cached = cache[track.id] {
+            switch cached {
+            case .found(let timeline):
+                return timeline
+            case .notFound:
+                return nil
+            }
+        }
+
+        try Task.checkCancellation()
+        let trimmedAlbum = track.albumTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = LyricsTrackQuery(
+            trackId: track.id,
+            title: title,
+            artist: artist,
+            album: trimmedAlbum.isEmpty ? nil : trimmedAlbum,
+            durationMs: Int64(max(0, track.durationSeconds)) * 1000
+        )
+
+        guard let rawTimeline = try await chain.fetchLyrics(for: query, preferWordSync: true) else {
+            store(.notFound, forKey: track.id)
+            return nil
+        }
+        try Task.checkCancellation()
+
+        let display = LyricsDisplayTimeline(from: rawTimeline, trackID: track.id)
+        if !display.instrumental && display.isEmpty {
+            store(.notFound, forKey: track.id)
+            return nil
+        }
+        store(.found(display), forKey: track.id)
+        return display
+    }
+
+    private func store(_ entry: CacheEntry, forKey key: String) {
+        cache[key] = entry
+        cacheOrder.removeAll { $0 == key }
+        cacheOrder.append(key)
+        while cacheOrder.count > maxCacheEntries {
+            let evicted = cacheOrder.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+    }
 }
 
 /// Mock provider delivering word-synced, line-synced, static, and instrumental timelines for `MockCatalog.tracks`.

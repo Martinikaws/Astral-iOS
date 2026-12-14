@@ -94,9 +94,17 @@ public protocol LyricsProvider: Sendable {
     var displayName: String { get }
     var supportsWordSync: Bool { get }
 
+    /// Returns `false` when this provider cannot handle `query` at all (e.g., Spotify-ID-only
+    /// providers receiving a YouTube Music URI), so skipped providers are not counted as clean misses.
+    func supports(query: LyricsTrackQuery) -> Bool
+
     /// Fetches lyrics for `query`, returning `nil` when the provider answered cleanly with no match.
     /// Throws when the provider failed (network error, 5xx, rate limit) so the chain can track health.
     func fetchLyrics(for query: LyricsTrackQuery) async throws -> LyricsTimeline?
+}
+
+public extension LyricsProvider {
+    func supports(query: LyricsTrackQuery) -> Bool { true }
 }
 
 // MARK: - LRCLIB Provider (ported from base/catalog/LrcLib.kt)
@@ -307,7 +315,7 @@ public actor LyricsProviderChain {
         for query: LyricsTrackQuery,
         preferWordSync: Bool = true
     ) async throws -> LyricsTimeline? {
-        let candidates = availableProviders()
+        let candidates = availableProviders().filter { $0.supports(query: query) }
         guard !candidates.isEmpty else { return nil }
 
         var bestLineSynced: LyricsTimeline?
@@ -316,12 +324,14 @@ public actor LyricsProviderChain {
         var failureCount = 0
 
         for provider in candidates {
+            try Task.checkCancellation()
             if preferWordSync, bestLineSynced != nil, !provider.supportsWordSync {
                 continue
             }
 
             do {
                 let result = try await provider.fetchLyrics(for: query)
+                try Task.checkCancellation()
                 recordSuccess(providerId: provider.id)
 
                 guard let result else { continue }
@@ -338,6 +348,10 @@ public actor LyricsProviderChain {
                 } else if bestPlain == nil {
                     bestPlain = result
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
                 recordFailure(providerId: provider.id)
                 failureCount += 1
@@ -364,10 +378,16 @@ public actor LyricsProviderChain {
         guard let provider = providers.first(where: { $0.id == providerId }) else {
             return nil
         }
+        try Task.checkCancellation()
         do {
             let result = try await provider.fetchLyrics(for: query)
+            try Task.checkCancellation()
             recordSuccess(providerId: provider.id)
             return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
             recordFailure(providerId: provider.id)
             throw error

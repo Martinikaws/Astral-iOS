@@ -697,15 +697,21 @@ struct NowPlayingQueueSheet: View {
 
 @MainActor
 struct NowPlayingLyricsSheet: View {
+    let provider: (any LyricsTimelineProviding)?
+
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var lookStore: LookStore
+
+    init(provider: (any LyricsTimelineProviding)? = nil) {
+        self.provider = provider
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 AstralLookBackdrop()
 
-                WordSyncedLyricsView()
+                WordSyncedLyricsView(provider: provider)
             }
             .navigationTitle("Lyrics")
             .navigationBarTitleDisplayMode(.inline)

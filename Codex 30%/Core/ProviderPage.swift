@@ -47,6 +47,10 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.allowsInlineMediaPlayback = true
+        // TODO (device verify): Confirm on a physical iPhone whether disabling PiP avoids
+        // unwanted 1x1 video PiP overlays on YouTube Music without harming background audio.
+        config.allowsPictureInPictureMediaPlayback = false
+        config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         view = WKWebView(frame: .zero, configuration: config)
         super.init()

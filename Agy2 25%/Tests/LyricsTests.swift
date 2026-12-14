@@ -327,6 +327,57 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(muxTimeline?.provider, "LRCMux · Apple")
         XCTAssertEqual(muxTimeline?.syncType, LyricsSyncType.syllable)
         XCTAssertEqual(muxTimeline?.lines.first?.fullText, "Hello world")
+
+        // Spotify-only providers skip non-Spotify URIs without making HTTP calls.
+        let neverCalledClient = MockLyricsHTTPClient { _ in
+            XCTFail("Expected Spotify-only provider to skip non-Spotify track URI")
+            return LyricsHTTPResponse(statusCode: 500, body: Data())
+        }
+        let ytmQuery = LyricsTrackQuery(trackId: "ytmusic:track:dQw4w9WgXcQ", title: "Never", artist: "Rick", durationMs: 213_000)
+        let spicySkipped = try await SpicyLyricsProvider(httpClient: neverCalledClient).fetchLyrics(for: ytmQuery)
+        let amllSkipped = try await AMLLLyricsProvider(httpClient: neverCalledClient).fetchLyrics(for: ytmQuery)
+        XCTAssertNil(spicySkipped)
+        XCTAssertNil(amllSkipped)
+
+        // AMLL TTML DB lookup by Spotify URI
+        let amllTTML = """
+        <tt xmlns="http://www.w3.org/ns/ttml">
+          <body><div>
+            <p begin="00:01.000" end="00:03.000">
+              <span begin="00:01.000" end="00:01.800">Star</span><span begin="00:01.800" end="00:03.000">light</span>
+            </p>
+          </div></body>
+        </tt>
+        """
+        let amllClient = MockLyricsHTTPClient { _ in
+            LyricsHTTPResponse(statusCode: 200, body: Data(amllTTML.utf8))
+        }
+        let amllTimeline = try await AMLLLyricsProvider(httpClient: amllClient).fetchLyrics(
+            for: LyricsTrackQuery(trackId: "spotify:track:abc123", title: "Starlight", artist: "Astral", durationMs: 180_000)
+        )
+        XCTAssertEqual(amllTimeline?.provider, "AMLL TTML DB")
+        XCTAssertEqual(amllTimeline?.syncType, LyricsSyncType.syllable)
+        XCTAssertEqual(amllTimeline?.lines.first?.fullText, "Starlight")
+
+        // Unison search + detail fallback
+        let unisonSearchJSON = """
+        {"data": [{"id": "42", "song": "Starlight", "artist": "Astral"}]}
+        """
+        let unisonDetailJSON = """
+        {"data": {"lyrics": "[00:01.00]Hello from Unison", "format": "lrc"}}
+        """
+        let unisonClient = MockLyricsHTTPClient { url in
+            if url.path.contains("/lyrics/search") {
+                return LyricsHTTPResponse(statusCode: 200, body: Data(unisonSearchJSON.utf8))
+            }
+            return LyricsHTTPResponse(statusCode: 200, body: Data(unisonDetailJSON.utf8))
+        }
+        let unisonTimeline = try await UnisonLyricsProvider(httpClient: unisonClient).fetchLyrics(
+            for: LyricsTrackQuery(title: "Starlight", artist: "Astral", durationMs: 180_000)
+        )
+        XCTAssertEqual(unisonTimeline?.provider, "Unison")
+        XCTAssertEqual(unisonTimeline?.syncType, LyricsSyncType.line)
+        XCTAssertEqual(unisonTimeline?.lines.first?.fullText, "Hello from Unison")
     }
 }
 

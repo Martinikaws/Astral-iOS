@@ -31,11 +31,12 @@ public struct SpicyLyricsProvider: LyricsProvider {
         self.apiKeyProvider = apiKeyProvider
     }
 
+    public func supports(query: LyricsTrackQuery) -> Bool {
+        extractSpotifyTrackID(from: query.trackId) != nil
+    }
+
     public func fetchLyrics(for query: LyricsTrackQuery) async throws -> LyricsTimeline? {
-        guard let rawId = query.trackId else { return nil }
-        let trackId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ":").last.map(String.init) ?? ""
-        guard !trackId.isEmpty else { return nil }
+        guard let trackId = extractSpotifyTrackID(from: query.trackId) else { return nil }
         guard let encoded = trackId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: "\(baseURL)/\(encoded)") else {
             throw LyricsProviderError.invalidURL("\(baseURL)/\(trackId)")
@@ -342,11 +343,13 @@ public struct AMLLLyricsProvider: LyricsProvider {
         self.folder = folder
     }
 
+    public func supports(query: LyricsTrackQuery) -> Bool {
+        guard let trackId = extractSpotifyTrackID(from: query.trackId) else { return false }
+        return trackId.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+
     public func fetchLyrics(for query: LyricsTrackQuery) async throws -> LyricsTimeline? {
-        guard let rawId = query.trackId else { return nil }
-        let trackId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ":").last.map(String.init) ?? ""
-        guard !trackId.isEmpty,
+        guard let trackId = extractSpotifyTrackID(from: query.trackId),
               trackId.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) else {
             return nil
         }
@@ -695,6 +698,26 @@ public struct UnisonLyricsProvider: LyricsProvider {
         components.queryItems = items
         return components.url
     }
+}
+
+// MARK: - Helpers
+
+/// Extracts a Spotify track ID from either a bare ID or `spotify:track:<id>`.
+/// Returns `nil` for other URI schemes (e.g. `ytmusic:track:...`, `local:...`) so
+/// Spotify-only providers do not send invalid lookups or trip circuit breakers.
+private func extractSpotifyTrackID(from rawId: String?) -> String? {
+    guard let rawId else { return nil }
+    let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.contains(":") {
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "spotify", parts[1] == "track" else {
+            return nil
+        }
+        let id = String(parts[2])
+        return id.isEmpty ? nil : id
+    }
+    return trimmed
 }
 
 // MARK: - Full Provider Chain Factory
