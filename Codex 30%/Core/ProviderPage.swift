@@ -27,6 +27,14 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private static let handler = "astralProvider"
+    /// Spotify serves phones a mobile page with no player for the bridge to attach to. As on Android
+    /// (WebPlayerHost.kt), only the player site gets a desktop browser; sign-in pages keep the default.
+    /// A Safari string, because the engine is WebKit.
+    private static let desktopUserAgent: String = {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+            "Version/\(os.majorVersion).\(os.minorVersion) Safari/605.1.15"
+    }()
     let view: WKWebView
     let channel = PageChannel()
     let site: Site
@@ -53,6 +61,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         config.allowsPictureInPictureMediaPlayback = false
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        if site == .spotify { config.defaultWebpagePreferences.preferredContentMode = .desktop }
         view = WKWebView(frame: .zero, configuration: config)
         super.init()
         view.configuration.userContentController.add(Receiver(owner: self), name: Self.handler)
@@ -79,6 +88,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func load(_ url: URL) {
         loadID += 1
+        view.customUserAgent = site == .spotify && trusts(url) ? Self.desktopUserAgent : nil
         guard let started = view.load(URLRequest(url: url)) else {
             invalidate(.failed(.unavailable))
             return
@@ -184,6 +194,13 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             // Interactive account pages may take as long as the user needs.
             timeoutHolder.cancel()
             phase = .interactive
+            return
+        }
+        // The redirect back from sign-in still carries the phone user agent: load the player again.
+        // The phase is still .loading, so begin() treats this as part of the same load.
+        if site == .spotify, webView.customUserAgent != Self.desktopUserAgent, let url = webView.url {
+            webView.customUserAgent = Self.desktopUserAgent
+            if let again = webView.load(URLRequest(url: url)) { begin(again) }
             return
         }
         let generation = channel.generation
