@@ -43,8 +43,8 @@ final class CatalogStore: ObservableObject {
         ("live:albums:new", "Albums to Explore", "new releases", .album)
     ]
 
-    init(registry: CatalogRegistry = CatalogRegistry()) {
-        self.registry = registry
+    init(registry: CatalogRegistry? = nil) {
+        self.registry = registry ?? CatalogRegistry()
     }
 
     /// Mock-backed store for SwiftUI previews and tests only.

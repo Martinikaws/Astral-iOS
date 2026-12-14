@@ -65,13 +65,13 @@ final class PlaybackStore: ObservableObject {
     private var likedTrackCache: [String: TrackItem] = [:]
 
     init(
-        registry: CatalogRegistry = CatalogRegistry(),
+        registry: CatalogRegistry? = nil,
         initialTrack: TrackItem? = nil,
         queue: [TrackItem] = [],
         likedTracks: [TrackItem] = [],
         savedEpisodeIDs: Set<String> = []
     ) {
-        self.registry = registry
+        self.registry = registry ?? CatalogRegistry()
         self.currentTrack = initialTrack
         self.queue = queue
         self.likedTrackIDs = Set(likedTracks.map(\.id))
