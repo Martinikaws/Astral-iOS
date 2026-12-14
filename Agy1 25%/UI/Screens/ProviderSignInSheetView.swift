@@ -65,7 +65,11 @@ private struct ProviderSignInContent: View {
             PageChannel.Failure.timeout,
             .reloaded,
             .rejected,
-            .unavailable
+            .unavailable,
+            .offline,
+            .navigationFailed,
+            .navigationTimedOut,
+            .bridgeUnavailable
         ] {
             if failure.errorDescription == error {
                 return failure
@@ -84,8 +88,14 @@ private struct ProviderSignInContent: View {
             return "Signed in"
         case .failed:
             switch pageChannelFailure {
-            case .timeout:
+            case .timeout, .navigationTimedOut:
                 return "Sign-in timed out"
+            case .offline:
+                return "You appear to be offline"
+            case .navigationFailed:
+                return "Could not load \(provider.displayName)"
+            case .bridgeUnavailable:
+                return "Could not initialize \(provider.displayName)"
             case .reloaded:
                 return "\(provider.displayName) page reloaded"
             case .rejected:
