@@ -952,8 +952,8 @@ struct TabletStarryNowPlayingView: View {
             Text("Switch AirPlay or Bluetooth speakers from Control Center.")
         }
         .onChange(of: playback.currentTrack?.isPodcastEpisode ?? false) { isPodcast in
-            if isPodcast && isFullScreenLyricsPresented {
-                isFullScreenLyricsPresented = false
+            if isPodcast && activePanel == .lyrics {
+                activePanel = .none
             }
         }
     }
