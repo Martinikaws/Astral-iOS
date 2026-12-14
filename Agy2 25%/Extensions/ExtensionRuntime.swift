@@ -591,7 +591,8 @@ public final class ExtensionRuntime: @unchecked Sendable {
                 return
             }
 
-            ctx.exceptionHandler = nil
+            // never nil: JSC calls the handler unconditionally and a nil block segfaults
+            ctx.exceptionHandler = { context, value in context?.exception = value }
             self.virtualMachine = vm
             self.context = ctx
             self.bridge = jsBridge
