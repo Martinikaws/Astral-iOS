@@ -195,6 +195,7 @@ struct MainShellView: View {
         .fullScreenCover(isPresented: $router.isNowPlayingPresented) {
             NowPlayingSheetView()
                 .environmentObject(router)
+                .environmentObject(session)
                 .environmentObject(playback)
                 .environmentObject(lookStore)
         }

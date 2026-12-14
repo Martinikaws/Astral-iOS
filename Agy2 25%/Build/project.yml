@@ -86,6 +86,11 @@ targets:
         excludes:
           - "**/Tests/**"
           - "**/Package.swift"
+      - path: ../Diagnostics
+        group: Diagnostics
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
       - path: Assets.xcassets
       # Optional post-v1 Agy2 modules (currently excluded; uncomment when ready):
       # - path: ../Lossless
@@ -143,7 +148,7 @@ targets:
         # 1 = iPhone, 2 = iPad. TODO: change to "1" if targeting iPhone-only for v1.
         TARGETED_DEVICE_FAMILY: "1,2"
 
-    # Apple SDK frameworks imported by the 7 included source folders:
+    # Apple SDK frameworks imported by the 8 included source folders:
     #   - UI: SwiftUI, UIKit, WebKit, Combine, Foundation
     #   - Core: AVFoundation, CoreMedia (implicit via AVFoundation for CMTime), Combine,
     #           CryptoKit, Foundation, MediaPlayer, WebKit
@@ -152,6 +157,7 @@ targets:
     #   - Pass: CryptoKit, Foundation, Security (#if canImport(AstralStorage) is skipped in app target)
     #   - Lyrics: Foundation
     #   - Extensions: CryptoKit, Foundation, JavaScriptCore
+    #   - Diagnostics: CryptoKit, Foundation, MetricKit, UIKit
     #
     # *Note on CommonCrypto (used in Storage/OfflineCrypto.swift): Apple ships CommonCrypto as a
     # built-in Clang module inside libSystem (there is NO `CommonCrypto.framework`), so it must
@@ -164,6 +170,7 @@ targets:
       - sdk: Foundation.framework
       - sdk: JavaScriptCore.framework
       - sdk: MediaPlayer.framework
+      - sdk: MetricKit.framework
       - sdk: Security.framework
       - sdk: SwiftUI.framework
       - sdk: UIKit.framework

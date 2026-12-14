@@ -25,6 +25,15 @@ struct AstralApp: App {
         _library = StateObject(wrappedValue: LibraryStore(registry: registry))
         _lookStore = StateObject(wrappedValue: LookStore())
         _updateStore = StateObject(wrappedValue: AppUpdateStore())
+        if AstralDiagnosticsConfig.isEnabled {
+            MetricKitDiagnosticsCollector.shared.start()
+            DiagnosticArchiveBuilder.pruneStaleTemporaryArchives()
+            let info = DeviceDiagnosticsInfo.current()
+            AstralDiagnosticsLog.info(
+                .app,
+                "App launched v\(info.appVersion) (\(info.appBuild)) \(info.systemName) \(info.systemVersion) model=\(info.modelIdentifier)"
+            )
+        }
     }
 
     var body: some Scene {

@@ -14,36 +14,44 @@ struct PlaybackErrorBanner: View {
 
     var body: some View {
         if let message = playback.errorMessage, !message.isEmpty {
-            HStack(alignment: .top, spacing: tokens.spacingSmall) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundColor(tokens.accent)
-                    .padding(.top, 2)
-                    .accessibilityHidden(true)
-
-                Text(message)
-                    .font(.footnote)
-                    .foregroundColor(tokens.primaryText)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
-                    playback.dismissError()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(tokens.secondaryText)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+                HStack(alignment: .top, spacing: tokens.spacingSmall) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(tokens.accent)
+                        .padding(.top, 2)
                         .accessibilityHidden(true)
+
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundColor(tokens.primaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        playback.dismissError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(tokens.secondaryText)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            .accessibilityHidden(true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                    .accessibilityHint("Dismisses this playback error")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss error")
-                .accessibilityHint("Dismisses this playback error")
+
+                if AstralDiagnosticsConfig.isEnabled {
+                    SendLogsButton(source: "playbackError", style: .compactBanner)
+                        .padding(.bottom, 8)
+                }
             }
             .padding(.leading, tokens.spacingMedium)
+            .padding(.trailing, 4)
             .padding(.vertical, 2)
             .background(
                 RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)

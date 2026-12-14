@@ -13,7 +13,19 @@ import WebKit
 public final class AstralCoreService: ObservableObject {
     public enum SignInState: Equatable, Sendable { case idle, connecting, needsSignIn, signedIn, failed }
 
-    @Published public private(set) var signInState: SignInState = .idle
+    @Published public private(set) var signInState: SignInState = .idle {
+        didSet {
+            if signInState != oldValue {
+                let detail = signInFailure.map { " failure=\(CoreEventLog.describe($0))" } ?? ""
+                let msg = "[\(provider.rawValue)] signInState \(oldValue) -> \(signInState)\(detail)"
+                if signInState == .failed {
+                    CoreEventLog.error("signin", msg)
+                } else {
+                    CoreEventLog.info("signin", msg)
+                }
+            }
+        }
+    }
     @Published public private(set) var signInFailure: CoreProviderFailure?
     @Published public private(set) var playbackFailure: CoreProviderFailure?
     @Published private(set) var queue = AstralPlaybackQueue()
@@ -105,6 +117,7 @@ public final class AstralCoreService: ObservableObject {
 
     func restoreSession() {
         guard !endedProviderSession, !webActive, !isChangingTrack, session.page.phase != .loading else { return }
+        CoreEventLog.info("signin", "[\(provider.rawValue)] restoreSession")
         lastError = nil
         signInFailure = nil
         session.page.open()
@@ -112,6 +125,7 @@ public final class AstralCoreService: ObservableObject {
 
     func beginSignIn() {
         guard !endedProviderSession, !isChangingTrack else { return }
+        CoreEventLog.info("signin", "[\(provider.rawValue)] beginSignIn")
         if webActive { stop() }
         lastError = nil
         signInFailure = nil
@@ -121,6 +135,7 @@ public final class AstralCoreService: ObservableObject {
     /// Call when discarding this service for sign-out, an account switch or cancelled sign-in.
     public func endProviderSession() {
         guard !endedProviderSession else { return }
+        CoreEventLog.info("signin", "[\(provider.rawValue)] endProviderSession")
         endedProviderSession = true
         stop()
         session.page.close()
@@ -163,7 +178,7 @@ public final class AstralCoreService: ObservableObject {
     }
 
     func search(_ term: String) async throws -> [CatalogSong] {
-        try await catalog { _ in
+        try await catalog("search") { _ in
             switch session {
             case .spotify(let account): return try await account.search(term)
             case .youtubeMusic(let account): return try await account.search(term)
@@ -172,7 +187,7 @@ public final class AstralCoreService: ObservableObject {
     }
 
     func searchCollections(_ term: String, kind: CatalogCollection.Kind) async throws -> [CatalogCollection] {
-        try await catalog { _ in
+        try await catalog("searchCollections(\(kind.rawValue))") { _ in
             switch session {
             case .spotify(let account): return try await account.searchCollections(term, kind: kind)
             case .youtubeMusic(let account):
@@ -184,7 +199,7 @@ public final class AstralCoreService: ObservableObject {
 
     /// Searches playlists and albums together (one request on YouTube Music, two on Spotify with partial fallback).
     func searchCollections(_ term: String) async throws -> [CatalogCollection] {
-        try await catalog { scope in
+        try await catalog("searchCollections") { scope in
             switch session {
             case .spotify(let account):
                 return try await spotifySearchCollections(term, account: account, scope: scope)
@@ -213,7 +228,7 @@ public final class AstralCoreService: ObservableObject {
     }
 
     func browse(_ collection: CatalogCollection) async throws -> [CatalogSong] {
-        try await catalog { _ in
+        try await catalog("browse(\(collection.kind.rawValue))") { _ in
             switch session {
             case .spotify(let account): return try await account.browse(uri: collection.uri)
             case .youtubeMusic(let account): return try await account.browse(collection)
@@ -222,7 +237,7 @@ public final class AstralCoreService: ObservableObject {
     }
 
     func searchCatalog(_ term: String) async throws -> (songs: [CatalogSong], collections: [CatalogCollection]) {
-        try await catalog { scope in
+        try await catalog("searchCatalog") { scope in
             switch session {
             case .spotify(let account):
                 let songs = try await account.search(term)
@@ -253,28 +268,29 @@ public final class AstralCoreService: ObservableObject {
                                    limit: Int = 30) async throws -> LibraryPage<LibraryCollection> {
         let account = try session.spotifyLibrary()
         try SpotifyWebSession.validateLibraryPage(offset: offset, limit: limit)
-        return try await catalog { _ in try await account.libraryCollections(kind: kind, offset: offset, limit: limit) }
+        let label = "libraryCollections(\(kind?.rawValue ?? "all"),offset=\(offset))"
+        return try await catalog(label) { _ in try await account.libraryCollections(kind: kind, offset: offset, limit: limit) }
     }
 
     public func likedTracks(offset: Int = 0, limit: Int = 30) async throws -> LibraryPage<LibraryTrack> {
         let account = try session.spotifyLibrary()
         try SpotifyWebSession.validateLibraryPage(offset: offset, limit: limit)
-        return try await catalog { _ in try await account.likedTracks(offset: offset, limit: limit) }
+        return try await catalog("likedTracks(offset=\(offset))") { _ in try await account.likedTracks(offset: offset, limit: limit) }
     }
 
     public func isTrackLiked(_ trackURI: String) async throws -> Bool {
         let account = try session.spotifyLibrary()
         try SpotifyWebSession.validateTrackURI(trackURI)
-        return try await catalog { _ in try await account.isTrackLiked(trackURI) }
+        return try await catalog("isTrackLiked") { _ in try await account.isTrackLiked(trackURI) }
     }
 
     public func setTrackLiked(_ liked: Bool, trackURI: String) async throws {
         let account = try session.spotifyLibrary()
         try SpotifyWebSession.validateTrackURI(trackURI)
-        try await catalog { scope in try await account.setTrackLiked(liked, trackURI: trackURI, scope: scope) }
+        try await catalog("setTrackLiked(\(liked))") { scope in try await account.setTrackLiked(liked, trackURI: trackURI, scope: scope) }
     }
 
-    private func catalog<Value>(_ operation: @MainActor (Int) async throws -> Value) async throws -> Value {
+    private func catalog<Value>(_ name: String, _ operation: @MainActor (Int) async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
         guard !endedProviderSession else { throw CancellationError() }
         lastError = nil
@@ -285,9 +301,13 @@ public final class AstralCoreService: ObservableObject {
             try session.page.checkRequestScope(scope)
             let value = try await operation(scope)
             try session.page.checkRequestScope(scope)
+            CoreEventLog.info("catalog", "[\(provider.rawValue)] \(name) ok")
             return value
         } catch {
             try session.page.checkRequestScope(scope)
+            if let failure = CoreProviderFailure.from(error) {
+                CoreEventLog.warning("catalog", "[\(provider.rawValue)] \(name) failed: \(CoreEventLog.describe(failure))")
+            }
             record(error)
             throw error
         }
@@ -412,6 +432,10 @@ public final class AstralCoreService: ObservableObject {
         guard before == revision else { throw CancellationError() }
         guard !showingAd else { throw PlaybackFailure.unavailable }
         begin(target)
+        CoreEventLog.info(
+            "playback",
+            "[\(provider.rawValue)] playback start mode=web index=\(target.index ?? -1) count=\(target.entries.count) uri=\(entry.song.uri)"
+        )
         let token = revision
         player.stop()
         webActive = true
@@ -447,6 +471,10 @@ public final class AstralCoreService: ObservableObject {
 
     private func startNative(_ target: AstralPlaybackQueue, song: CatalogSong, url: URL) throws {
         begin(target)
+        CoreEventLog.info(
+            "playback",
+            "[\(provider.rawValue)] playback start mode=native index=\(target.index ?? -1) count=\(target.entries.count) uri=\(song.uri) source=\(CoreEventLog.safeURL(url))"
+        )
         do {
             try player.play(song, authorizedURL: url)
             updateQueueControls()
@@ -492,6 +520,9 @@ public final class AstralCoreService: ObservableObject {
     }
 
     private func endPlayback(discardPendingPlay: Bool = false) {
+        if reading != nil || webActive {
+            CoreEventLog.info("playback", "[\(provider.rawValue)] playback ended discardPendingPlay=\(discardPendingPlay)")
+        }
         revision += 1
         let hadPendingPlay = tasks.webStart != nil
         tasks.webStart?.cancel()
@@ -521,6 +552,7 @@ public final class AstralCoreService: ObservableObject {
 
     private func trackEnded() {
         guard !isChangingTrack else { return }
+        CoreEventLog.info("playback", "[\(provider.rawValue)] track ended hasNext=\(queue.nextIndex != nil)")
         guard let next = queue.nextIndex else {
             endPlayback()
             return
@@ -585,10 +617,13 @@ public final class AstralCoreService: ObservableObject {
                 switch action {
                 case .play:
                     paused = false
+                    CoreEventLog.info("playback", "[\(provider.rawValue)] web transport -> play")
                 case .pause:
                     paused = true
+                    CoreEventLog.info("playback", "[\(provider.rawValue)] web transport -> pause")
                 case .seek(let seconds):
                     elapsed = seconds
+                    CoreEventLog.info("playback", "[\(provider.rawValue)] web transport -> seek \(Int(seconds.rounded()))s")
                 default:
                     break
                 }
@@ -737,6 +772,7 @@ public final class AstralCoreService: ObservableObject {
                 guard let self, self.webActive else { return }
                 switch type {
                 case .began:
+                    CoreEventLog.info("playback", "[\(self.provider.rawValue)] web audio interruption began")
                     if !self.webInterrupted {
                         self.webWantedPlayback = !self.paused
                     }
@@ -749,6 +785,7 @@ public final class AstralCoreService: ObservableObject {
                     }
                 case .ended:
                     guard self.webInterrupted else { return }
+                    CoreEventLog.info("playback", "[\(self.provider.rawValue)] web audio interruption ended mayResume=\(mayResume)")
                     self.webInterrupted = false
                     if mayResume && self.webWantedPlayback && !self.showingAd {
                         try? await self.resume()
@@ -881,6 +918,8 @@ public final class AstralCoreService: ObservableObject {
             guard revision == token, request == stateRequest else { return true }
             throw error
         }
+        let wasPaused = paused
+        let wasBuffering = currentBuffering
         elapsed = position
         showingAd = ad
         currentDuration = duration
@@ -889,6 +928,12 @@ public final class AstralCoreService: ObservableObject {
         if paused != nowPaused { paused = nowPaused }
         if !webInterrupted { webWantedPlayback = !providerPaused }
         reading = nextReading
+        if wasPaused != paused || wasBuffering != currentBuffering || wasAd != showingAd {
+            CoreEventLog.info(
+                "playback",
+                "[\(provider.rawValue)] web state paused=\(paused) buffering=\(currentBuffering) ad=\(showingAd)"
+            )
+        }
         if wasAd != showingAd {
             updateQueueControls()
         } else if !showingAd {
@@ -901,6 +946,10 @@ public final class AstralCoreService: ObservableObject {
 
     private func record(_ error: Error, isPlayback: Bool = false) {
         guard !Task.isCancelled, let failure = CoreProviderFailure.from(error) else { return }
+        CoreEventLog.error(
+            isPlayback ? "playback" : "signin",
+            "[\(provider.rawValue)] recorded failure=\(CoreEventLog.describe(failure)) isPlayback=\(isPlayback)"
+        )
         if failure == .signInRequired {
             tasks.signInCheck?.cancel()
             signInFailure = failure
@@ -946,6 +995,74 @@ private final class CoreNotifications {
 
     deinit {
         clear()
+    }
+}
+
+// App-only logging bridge: no-op under Codex 30%'s standalone SwiftPM test target,
+// forwards into Agy2's redacted AppLogStore inside the combined app target.
+enum CoreEventLog {
+    static func info(_ category: String, _ message: String) {
+        #if !SWIFT_PACKAGE
+        AstralDiagnosticsLog.log(categoryName: category, level: .info, message: message)
+        #endif
+    }
+
+    static func warning(_ category: String, _ message: String) {
+        #if !SWIFT_PACKAGE
+        AstralDiagnosticsLog.log(categoryName: category, level: .warning, message: message)
+        #endif
+    }
+
+    static func error(_ category: String, _ message: String) {
+        #if !SWIFT_PACKAGE
+        AstralDiagnosticsLog.log(categoryName: category, level: .error, message: message)
+        #endif
+    }
+
+    static func safeURL(_ url: URL?) -> String {
+        guard let url else { return "none" }
+        if url.isFileURL {
+            return "file:///\(url.lastPathComponent)"
+        }
+        let host: String
+        if #available(iOS 16.0, *) {
+            host = url.host(percentEncoded: false) ?? "unknown"
+        } else {
+            host = url.host ?? "unknown"
+        }
+        let path = url.path.isEmpty ? "/" : url.path
+        return "\(host)\(path)"
+    }
+
+    static func describe(_ failure: CoreProviderFailure) -> String {
+        switch failure {
+        case .signInRequired: return "signInRequired"
+        case .offline: return "offline"
+        case .pageLoadFailed: return "pageLoadFailed"
+        case .pageLoadTimedOut: return "pageLoadTimedOut"
+        case .bridgeUnavailable: return "bridgeUnavailable"
+        case .pageChanged: return "pageChanged"
+        case .timedOut: return "timedOut"
+        case .permissionDenied: return "permissionDenied"
+        case .rateLimited: return "rateLimited"
+        case .invalidRequest: return "invalidRequest"
+        case .invalidResponse: return "invalidResponse"
+        case .providerRejected: return "providerRejected"
+        case .libraryUnavailable: return "libraryUnavailable"
+        case .libraryBusy: return "libraryBusy"
+        case .libraryChangeUnconfirmed: return "libraryChangeUnconfirmed"
+        case .http(let status): return "http(\(status))"
+        case .playback(let playbackFailure):
+            switch playbackFailure {
+            case .invalidIndex: return "playback.invalidIndex"
+            case .unavailable: return "playback.unavailable"
+            case .wrongProvider: return "playback.wrongProvider"
+            case .busy: return "playback.busy"
+            case .ended: return "playback.ended"
+            case .loadingFailed: return "playback.loadingFailed"
+            case .playerUnavailable: return "playback.playerUnavailable"
+            }
+        }
     }
 }
 

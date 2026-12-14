@@ -49,7 +49,24 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var renewal: (from: Int, toLoad: Int)?
     var isRenewing: Bool { renewal != nil }
     private(set) var phase: Phase = .idle {
-        didSet { phaseChanged?(phase) }
+        didSet {
+            if phase != oldValue {
+                let urlSummary = CoreEventLog.safeURL(view.url)
+                switch phase {
+                case .idle:
+                    CoreEventLog.info("pageload", "[\(site.rawValue)] phase -> idle url=\(urlSummary)")
+                case .loading:
+                    CoreEventLog.info("pageload", "[\(site.rawValue)] phase -> loading url=\(urlSummary)")
+                case .interactive:
+                    CoreEventLog.info("pageload", "[\(site.rawValue)] phase -> interactive url=\(urlSummary)")
+                case .ready:
+                    CoreEventLog.info("pageload", "[\(site.rawValue)] phase -> ready gen=\(channel.generation) url=\(urlSummary)")
+                case .failed(let reason):
+                    CoreEventLog.error("pageload", "[\(site.rawValue)] phase -> failed(\(reason)) url=\(urlSummary)")
+                }
+            }
+            phaseChanged?(phase)
+        }
     }
     var phaseChanged: (@MainActor (Phase) -> Void)?
 
@@ -94,6 +111,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(_ url: URL) {
+        CoreEventLog.info("pageload", "[\(site.rawValue)] load \(CoreEventLog.safeURL(url))")
         closed = false
         loadID += 1
         invalidateRequests()
@@ -109,6 +127,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// on a new account after an unrelated navigation.
     func renewSession(from oldGeneration: Int) async throws {
         if channel.generation == oldGeneration {
+            CoreEventLog.info("pageload", "[\(site.rawValue)] renewSession fromGen=\(oldGeneration)")
             guard phase == .ready, trusts(view.url), let started = view.reload() else {
                 throw CatalogFailure.signedOut
             }
@@ -234,6 +253,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         // The redirect back from sign-in still carries the phone user agent: load the player again.
         // The phase is still .loading, so begin() treats this as part of the same load.
         if site == .spotify, webView.customUserAgent != Self.desktopUserAgent, let url = webView.url {
+            CoreEventLog.info("pageload", "[\(site.rawValue)] reloading with desktop UA at \(CoreEventLog.safeURL(url))")
             webView.customUserAgent = Self.desktopUserAgent
             if let again = webView.load(URLRequest(url: url)) { begin(again) }
             else { invalidate(.failed(.navigationFailed)) }
@@ -273,6 +293,11 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .timedOut?: failure = .navigationTimedOut
         default: failure = .navigationFailed
         }
+        let nsError = error as NSError
+        CoreEventLog.error(
+            "pageload",
+            "[\(site.rawValue)] navigationFailed \(failure) domain=\(nsError.domain) code=\(nsError.code) url=\(CoreEventLog.safeURL(view.url))"
+        )
         invalidate(.failed(failure))
     }
 
@@ -291,6 +316,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !closed else { return }
+        CoreEventLog.error("pageload", "[\(site.rawValue)] WebContent process terminated")
         loadID += 1
         invalidate(.failed(.reloaded))
     }

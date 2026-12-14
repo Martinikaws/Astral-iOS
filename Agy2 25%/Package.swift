@@ -1,8 +1,8 @@
 // swift-tools-version: 5.9
 // SPDX-License-Identifier: GPL-3.0-only
 // Status: unbuilt (isolated iOS 15+ SwiftPM test harness; include Storage/*.swift, Pass/*.swift,
-// Lyrics/*.swift, Lossless/*.swift, Automix/*.swift, and Extensions/*.swift in the iOS 16+ Xcode
-// app target, excluding Package.swift and Tests/)
+// Lyrics/*.swift, Lossless/*.swift, Automix/*.swift, Extensions/*.swift, and Diagnostics/*.swift
+// in the iOS 15+ Xcode app target, excluding Package.swift and Tests/)
 
 import PackageDescription
 
@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "AstralLossless", targets: ["AstralLossless"]),
         .library(name: "AstralAutomix", targets: ["AstralAutomix"]),
         .library(name: "AstralExtensions", targets: ["AstralExtensions"]),
+        .library(name: "AstralDiagnostics", targets: ["AstralDiagnostics"]),
     ],
     targets: [
         .target(name: "AstralStorage", path: "Storage"),
@@ -24,9 +25,10 @@ let package = Package(
         .target(name: "AstralLossless", path: "Lossless"),
         .target(name: "AstralAutomix", path: "Automix"),
         .target(name: "AstralExtensions", path: "Extensions"),
+        .target(name: "AstralDiagnostics", path: "Diagnostics"),
         .testTarget(
             name: "Agy2Tests",
-            dependencies: ["AstralStorage", "AstralPass", "AstralLyrics", "AstralLossless", "AstralAutomix", "AstralExtensions"],
+            dependencies: ["AstralStorage", "AstralPass", "AstralLyrics", "AstralLossless", "AstralAutomix", "AstralExtensions", "AstralDiagnostics"],
             path: "Tests"
         ),
     ]

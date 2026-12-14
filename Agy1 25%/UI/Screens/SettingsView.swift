@@ -39,6 +39,9 @@ struct SettingsView: View {
             accountSection
             appearanceSection
             playbackSection
+            if AstralDiagnosticsConfig.isEnabled {
+                diagnosticsSection
+            }
             aboutSection
         }
         .listStyle(.insetGrouped)
@@ -238,6 +241,20 @@ struct SettingsView: View {
             settingsInfoRow(title: "Equalizer", value: "Pending")
         } header: {
             Text("Playback (Placeholder)")
+                .foregroundColor(tokens.secondaryText)
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        Section {
+            SendLogsButton(source: "settings", style: .settingsRow)
+                .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                .listRowSeparatorTint(tokens.hairline)
+        } header: {
+            Text("Diagnostics")
+                .foregroundColor(tokens.secondaryText)
+        } footer: {
+            Text("Creates a redacted zip with recent app events, app and device info, current status, and any system crash diagnostics. Cookies, tokens, passwords, and e-mail addresses are never included.")
                 .foregroundColor(tokens.secondaryText)
         }
     }

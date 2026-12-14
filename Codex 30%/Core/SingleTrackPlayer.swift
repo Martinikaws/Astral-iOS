@@ -105,6 +105,7 @@ final class SingleTrackPlayer: ObservableObject {
             }
         }
         wantsPlayback = true
+        CoreEventLog.info("playback", "native play uri=\(song.uri) source=\(CoreEventLog.safeURL(url))")
         player.play()
         publish()
     }
@@ -116,6 +117,17 @@ final class SingleTrackPlayer: ObservableObject {
             guard player.currentItem === item else { return }
         }
         let error = item.error
+        if failed {
+            let detail: String
+            if let nsError = error as NSError? {
+                detail = "domain=\(nsError.domain) code=\(nsError.code)"
+            } else {
+                detail = "unknown"
+            }
+            CoreEventLog.error("playback", "native item failed \(detail)")
+        } else {
+            CoreEventLog.info("playback", "native item finished")
+        }
         stop()
         if failed { self.failed?(error) }
     }
@@ -128,6 +140,7 @@ final class SingleTrackPlayer: ObservableObject {
                   reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
             Task { @MainActor in
                 guard let self, self.itemGeneration == generation, self.player.currentItem != nil else { return }
+                CoreEventLog.info("playback", "native route change oldDeviceUnavailable -> pause")
                 self.pause()
             }
         }
@@ -146,11 +159,13 @@ final class SingleTrackPlayer: ObservableObject {
                 guard let self, self.itemGeneration == generation, self.player.currentItem != nil else { return }
                 switch type {
                 case .began:
+                    CoreEventLog.info("playback", "native audio interruption began")
                     self.interrupted = true
                     self.player.pause()
                     self.publish()
                 case .ended:
                     guard self.interrupted else { return }
+                    CoreEventLog.info("playback", "native audio interruption ended mayResume=\(mayResume)")
                     self.interrupted = false
                     if mayResume && self.wantsPlayback {
                         do { try self.resume() } catch {
@@ -186,13 +201,14 @@ final class SingleTrackPlayer: ObservableObject {
     }
 
     func resume() throws {
-        guard song != nil else { return }
+        guard let song else { return }
         guard !interrupted else {
             wantsPlayback = true
             return
         }
         try session.setActive(true)
         wantsPlayback = true
+        CoreEventLog.info("playback", "native resume uri=\(song.uri)")
         player.play()
         publish()
     }
@@ -215,8 +231,12 @@ final class SingleTrackPlayer: ObservableObject {
         else if !wantsPlayback { phase = .paused }
         else if player.timeControlStatus == .playing { phase = .playing }
         else { phase = .buffering }
+        let previousPhase = state.phase
         let current = State(song: song, phase: phase, elapsed: elapsed, duration: duration)
         if current != state { state = current }
+        if previousPhase != phase {
+            CoreEventLog.info("playback", "native phase \(previousPhase) -> \(phase)")
+        }
 
         stateChanged?(current, updateLockScreen)
         guard updateLockScreen, player.currentItem === item else { return }

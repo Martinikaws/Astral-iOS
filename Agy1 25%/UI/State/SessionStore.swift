@@ -90,6 +90,7 @@ final class SessionStore: ObservableObject {
             return
         }
         isRestoring = true
+        AstralDiagnosticsLog.info(.signIn, "UI restoreSessionIfPossible provider=\(provider.rawValue)")
         service.restoreSession()
     }
 
@@ -131,6 +132,7 @@ final class SessionStore: ObservableObject {
             coreSignInStateChanged(.signedIn)
             return
         }
+        AstralDiagnosticsLog.info(.signIn, "UI cancelSignIn provider=\(selectedProvider.rawValue)")
         discardCore()
     }
 
@@ -161,6 +163,7 @@ final class SessionStore: ObservableObject {
 
     func signOut() {
         guard !isSigningOut else { return }
+        AstralDiagnosticsLog.info(.signIn, "UI signOut provider=\(selectedProvider.rawValue)")
         isSigningOut = true
         isSignInSheetPresented = false
         discardCore()
@@ -217,10 +220,12 @@ final class SessionStore: ObservableObject {
             currentAccount = Self.accountSummary(for: selectedProvider)
             defaults.set(selectedProvider.rawValue, forKey: Self.lastProviderKey)
             authStage = .signedIn
+            AstralDiagnosticsLog.info(.signIn, "UI authStage -> signedIn provider=\(selectedProvider.rawValue)")
         case .needsSignIn:
             isRestoring = false
             if authStage == .signedIn {
                 // The provider session expired: back to the welcome screen to sign in again.
+                AstralDiagnosticsLog.warning(.signIn, "UI session expired -> welcome provider=\(selectedProvider.rawValue)")
                 authStage = .welcome
                 currentAccount = nil
                 discardCore()

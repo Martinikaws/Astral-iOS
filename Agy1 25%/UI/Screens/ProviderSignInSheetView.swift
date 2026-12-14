@@ -217,7 +217,7 @@ private struct ProviderSignInContent: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     statusContent
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: core.signInState == .failed ? 260 : 220)
             } else {
                 statusContent
             }
@@ -274,6 +274,10 @@ private struct ProviderSignInContent: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Try again")
                 .accessibilityHint("Reloads the \(provider.displayName) sign-in page")
+
+                if AstralDiagnosticsConfig.isEnabled {
+                    SendLogsButton(source: "signInFailure", style: .secondaryAction)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
