@@ -312,6 +312,7 @@ public final class OfflineCrypto: @unchecked Sendable {
         guard !input.isEmpty else { return Data() }
         var output = Data(count: input.count)
         var moved = 0
+        let outCount = output.count
         let status: CCCryptorStatus = output.withUnsafeMutableBytes { outBuf in
             input.withUnsafeBytes { inBuf in
                 CCCryptorUpdate(
@@ -319,7 +320,7 @@ public final class OfflineCrypto: @unchecked Sendable {
                     inBuf.baseAddress,
                     input.count,
                     outBuf.baseAddress,
-                    output.count,
+                    outCount,
                     &moved
                 )
             }
