@@ -740,9 +740,7 @@ private struct DetailPlaybackActionBar: View {
 
     private var playButton: some View {
         Button {
-            if let first = tracks.first {
-                playback.play(first, queue: tracks)
-            }
+            playback.playCollection(tracks)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "play.fill")
@@ -761,15 +759,12 @@ private struct DetailPlaybackActionBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Play \(subjectName)")
-        .accessibilityHint("Starts playing from the first track")
+        .accessibilityHint("Starts playing from the first available track")
     }
 
     private var shuffleButton: some View {
         Button {
-            let shuffled = tracks.shuffled()
-            if let first = shuffled.first {
-                playback.play(first, queue: shuffled)
-            }
+            playback.playCollection(tracks.shuffled())
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "shuffle")

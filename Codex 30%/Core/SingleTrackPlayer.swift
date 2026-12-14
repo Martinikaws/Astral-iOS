@@ -55,7 +55,7 @@ final class SingleTrackPlayer: ObservableObject {
         self.song = song
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
-        controls?.bind(canGoNext: false, canGoBack: false, canSeek: true) { [weak self] action in
+        controls?.bind(availability: .init(canGoNext: false, canGoBack: false, canSeek: true)) { [weak self] action in
             guard let self else { return }
             do {
                 switch action {

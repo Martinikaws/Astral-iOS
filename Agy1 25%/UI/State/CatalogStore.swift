@@ -36,6 +36,7 @@ final class CatalogStore: ObservableObject {
 
     private let registry: CatalogRegistry
     private var core: AstralCoreService?
+    private var homeLoadID = 0
 
     // The core has no personalised home feed yet. Until it exposes one, Home shows two search-backed shelves.
     // TODO: replace with a real home feed (Spotify Pathfinder home / YouTube Music browse) in Core.
@@ -107,32 +108,39 @@ final class CatalogStore: ObservableObject {
 
     func loadHome(force: Bool = false) async {
         guard let core else { return }
-        if isLoadingHome { return }
         if !force, !homeShelves.isEmpty { return }
 
+        homeLoadID &+= 1
+        let loadID = homeLoadID
         isLoadingHome = true
         homeError = nil
-        defer { isLoadingHome = false }
+        defer {
+            if self.core === core, homeLoadID == loadID { isLoadingHome = false }
+        }
 
         var loaded: [HomeShelf] = []
-        var failed = false
+        var failure: Error?
         for seed in Self.homeSeeds {
             do {
                 let collections = try await core.searchCollections(seed.term, kind: seed.kind)
+                try requireCurrent(core)
+                guard homeLoadID == loadID else { return }
                 registry.register(collections)
-                let cards = collections.map { MediaCardItem($0) }
+                var seen = Set<String>()
+                let cards = collections.filter { seen.insert($0.uri).inserted }.map { MediaCardItem($0) }
                 if !cards.isEmpty {
                     loaded.append(HomeShelf(id: seed.id, title: seed.title, items: cards))
                 }
             } catch is CancellationError {
                 return
             } catch {
-                failed = true
+                guard self.core === core, homeLoadID == loadID, !Task.isCancelled else { return }
+                failure = error
             }
         }
         homeShelves = loaded
-        if loaded.isEmpty, failed {
-            homeError = core.lastError ?? "Could not load Home. Check your connection and try again."
+        if loaded.isEmpty, let failure {
+            homeError = message(for: failure)
         }
     }
 
@@ -146,31 +154,28 @@ final class CatalogStore: ObservableObject {
             )
         }
 
-        let songs = try await catalogSearch(term, using: core)
+        let (songs, collections) = try await core.searchCatalog(term)
+        try requireCurrent(core)
         registry.register(songs)
+        registry.register(collections)
 
-        var cards: [MediaCardItem] = []
-        do {
-            let collections = try await core.searchCollections(term)
-            registry.register(collections)
-            var seenIDs = Set<String>()
-            for collection in collections where seenIDs.insert(collection.uri).inserted {
-                cards.append(MediaCardItem(collection))
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // Partial results: the songs above are still shown.
-        }
+        var seenIDs = Set<String>()
+        let cards = collections.filter { seenIDs.insert($0.uri).inserted }.map { MediaCardItem($0) }
         return SearchOutcome(tracks: songs.map { TrackItem($0) }, cards: cards)
     }
 
-    /// Message for a failed search or browse. The core already stores a credential-free message.
+    /// Maps the request's own error to a credential-free message.
     func message(for error: Error) -> String {
-        if let known = error as? CatalogStoreError {
-            return known.errorDescription ?? "Something went wrong."
+        switch error {
+        case let known as CatalogStoreError: return known.errorDescription ?? "Something went wrong."
+        case let known as CatalogFailure: return known.errorDescription ?? "Could not reach the music service."
+        case let known as PageChannel.Failure: return known.errorDescription ?? "Could not reach the music service."
+        case let known as URLError where known.code == .notConnectedToInternet:
+            return "You are offline. Check your connection and try again."
+        case let known as URLError where known.code == .timedOut:
+            return "The connection timed out. Try again."
+        default: return "Could not reach the music service. Try again."
         }
-        return core?.lastError ?? "Could not reach the music service. Try again."
     }
 
     // MARK: - Collections
@@ -183,6 +188,7 @@ final class CatalogStore: ObservableObject {
             throw CatalogStoreError.unknownCollection
         }
         let songs = try await catalogBrowse(collection, using: core)
+        try requireCurrent(core)
         registry.register(songs)
         return songs.map { TrackItem($0) }
     }
@@ -194,6 +200,7 @@ final class CatalogStore: ObservableObject {
             return matched.isEmpty ? MockCatalog.tracks : matched
         }
         let songs = try await catalogSearch(title, using: core)
+        try requireCurrent(core)
         registry.register(songs)
         return songs.map { TrackItem($0) }
     }
@@ -204,7 +211,13 @@ final class CatalogStore: ObservableObject {
             return matched.isEmpty ? MockCatalog.tracks : matched
         }
         let songs = try await catalogSearch(name, using: core)
+        try requireCurrent(core)
         registry.register(songs)
         return songs.map { TrackItem($0) }
+    }
+
+    private func requireCurrent(_ service: AstralCoreService) throws {
+        try Task.checkCancellation()
+        guard core === service else { throw CancellationError() }
     }
 }

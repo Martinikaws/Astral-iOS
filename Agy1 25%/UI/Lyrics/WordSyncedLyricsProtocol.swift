@@ -338,10 +338,15 @@ actor LiveLyricsTimelineProvider: LyricsTimelineProviding {
         case notFound
     }
 
+    private struct CacheKey: Hashable {
+        let trackID: String
+        let durationSeconds: Int
+    }
+
     private let chain: LyricsProviderChain
     private let maxCacheEntries: Int
-    private var cache: [String: CacheEntry] = [:]
-    private var cacheOrder: [String] = []
+    private var cache: [CacheKey: CacheEntry] = [:]
+    private var cacheOrder: [CacheKey] = []
 
     init(
         chain: LyricsProviderChain = LyricsProviderChain.fullChain(),
@@ -356,8 +361,10 @@ actor LiveLyricsTimelineProvider: LyricsTimelineProviding {
     }
 
     func invalidateCache(forTrackID trackID: String) {
-        cache.removeValue(forKey: trackID)
-        cacheOrder.removeAll { $0 == trackID }
+        for key in cacheOrder where key.trackID == trackID {
+            cache.removeValue(forKey: key)
+        }
+        cacheOrder.removeAll { $0.trackID == trackID }
     }
 
     func loadTimeline(for track: TrackItem) async throws -> LyricsDisplayTimeline? {
@@ -366,7 +373,8 @@ actor LiveLyricsTimelineProvider: LyricsTimelineProviding {
         let artist = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !artist.isEmpty else { return nil }
 
-        if let cached = cache[track.id] {
+        let key = CacheKey(trackID: track.id, durationSeconds: max(0, track.durationSeconds))
+        if let cached = cache[key] {
             switch cached {
             case .found(let timeline):
                 return timeline
@@ -382,25 +390,26 @@ actor LiveLyricsTimelineProvider: LyricsTimelineProviding {
             title: title,
             artist: artist,
             album: trimmedAlbum.isEmpty ? nil : trimmedAlbum,
-            durationMs: Int64(max(0, track.durationSeconds)) * 1000
+            durationMs: Int64(key.durationSeconds) * 1000
         )
 
-        guard let rawTimeline = try await chain.fetchLyrics(for: query, preferWordSync: true) else {
-            store(.notFound, forKey: track.id)
+        let result = try await chain.fetchLyrics(for: query, preferWordSync: true)
+        try Task.checkCancellation()
+        guard let rawTimeline = result else {
+            store(.notFound, forKey: key)
             return nil
         }
-        try Task.checkCancellation()
 
         let display = LyricsDisplayTimeline(from: rawTimeline, trackID: track.id)
         if !display.instrumental && display.isEmpty {
-            store(.notFound, forKey: track.id)
+            store(.notFound, forKey: key)
             return nil
         }
-        store(.found(display), forKey: track.id)
+        store(.found(display), forKey: key)
         return display
     }
 
-    private func store(_ entry: CacheEntry, forKey key: String) {
+    private func store(_ entry: CacheEntry, forKey key: CacheKey) {
         cache[key] = entry
         cacheOrder.removeAll { $0 == key }
         cacheOrder.append(key)

@@ -213,19 +213,13 @@ enum CatalogRead {
 
     static func youtubeSearch(_ term: String, version: String, cookie: String,
                               authorization: String, userAgent: String,
-                              language: String, country: String) async throws -> [CatalogSong] {
-        let answer = try await youtubeRequest("search", version: version, cookie: cookie,
+                              language: String, country: String) async throws -> Object {
+        try await youtubeRequest("search", version: version, cookie: cookie,
             authorization: authorization, userAgent: userAgent, language: language, country: country,
             payload: ["query": term])
-        return youtubeRows(answer)
     }
 
-    static func youtubeCollectionSearch(_ term: String, version: String, cookie: String,
-                                       authorization: String, userAgent: String,
-                                       language: String, country: String) async throws -> [CatalogCollection] {
-        let answer = try await youtubeRequest("search", version: version, cookie: cookie,
-            authorization: authorization, userAgent: userAgent, language: language, country: country,
-            payload: ["query": term])
+    static func youtubeCollections(_ answer: Object) -> [CatalogCollection] {
         var seen = Set<String>()
         var items: [CatalogCollection] = []
         visitYouTubeRenderers(answer) { row, isCard in

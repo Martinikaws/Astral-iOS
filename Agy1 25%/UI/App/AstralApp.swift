@@ -39,6 +39,7 @@ struct AstralApp: App {
 
 @MainActor
 struct RootFlowView: View {
+    @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var catalog: CatalogStore
@@ -82,6 +83,9 @@ struct RootFlowView: View {
         .onAppear {
             bindCoreStores()
             session.restoreSessionIfPossible()
+        }
+        .onChange(of: session.authStage) { stage in
+            if stage == .welcome { router.reset() }
         }
         .task(id: playback.isPlaying) {
             guard playback.isPlaying else { return }

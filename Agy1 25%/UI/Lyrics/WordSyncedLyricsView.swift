@@ -13,6 +13,14 @@ struct WordSyncedLyricsView: View {
         case failed(String)
     }
 
+    private struct LyricsLoadKey: Equatable {
+        let trackID: String?
+        let durationSeconds: Int
+        let isLive: Bool
+        let isAd: Bool
+        let nonce: Int
+    }
+
     let customProvider: (any LyricsTimelineProviding)?
 
     @EnvironmentObject private var playback: PlaybackStore
@@ -24,7 +32,7 @@ struct WordSyncedLyricsView: View {
     @State private var showTranslations: Bool = false
     @State private var isAutoScrollEnabled: Bool = true
     @State private var loadState: LyricsLoadState = .idle
-    @State private var loadedTrackID: String?
+    @State private var loadedKey: LyricsLoadKey?
     @State private var reloadNonce: Int = 0
 
     init(provider: (any LyricsTimelineProviding)? = nil) {
@@ -39,13 +47,17 @@ struct WordSyncedLyricsView: View {
 
     private var currentTrack: TrackItem? { playback.currentTrack }
 
-    private var lyricsLoadKey: String {
-        "\(currentTrack?.id ?? "")|\(playback.isLive)|\(reloadNonce)"
+    private var lyricsLoadKey: LyricsLoadKey {
+        let ad = playback.isAdPlaying
+        let duration = currentTrack?.durationSeconds ?? 0
+        let liveDuration = ad ? 0 : Int(exactly: playback.liveDurationSeconds.rounded()) ?? 0
+        return LyricsLoadKey(trackID: currentTrack?.id, durationSeconds: duration > 0 ? duration : liveDuration,
+                             isLive: playback.isLive, isAd: ad, nonce: reloadNonce)
     }
 
     private var timeline: LyricsDisplayTimeline? {
         guard !playback.isAdPlaying, let track = currentTrack else { return nil }
-        if loadedTrackID == track.id, case .loaded(let loaded) = loadState {
+        if loadedKey == lyricsLoadKey, case .loaded(let loaded) = loadState {
             return loaded
         }
         return activeProvider.timeline(for: track)
@@ -80,6 +92,7 @@ struct WordSyncedLyricsView: View {
 
     var body: some View {
         let track = currentTrack
+        let key = lyricsLoadKey
         let resolvedTimeline = timeline
         let accent = activeAccent(for: track)
 
@@ -95,44 +108,44 @@ struct WordSyncedLyricsView: View {
                 bottomControlBar(track: track, timeline: resolvedTimeline, accent: accent)
             }
         }
-        .task(id: lyricsLoadKey) {
-            await loadLyricsForCurrentTrack()
+        .task(id: key) {
+            await loadLyricsForCurrentTrack(key: key)
         }
         .onChange(of: currentTrack?.id) { _ in
             isAutoScrollEnabled = true
         }
     }
 
-    private func loadLyricsForCurrentTrack() async {
-        guard let track = currentTrack else {
-            loadedTrackID = nil
+    private func loadLyricsForCurrentTrack(key: LyricsLoadKey) async {
+        guard !Task.isCancelled, key == lyricsLoadKey else { return }
+        guard let track = currentTrack, !key.isAd else {
+            loadedKey = nil
             loadState = .idle
             return
         }
         if track.isPodcastEpisode {
-            loadedTrackID = track.id
+            loadedKey = key
             loadState = .unavailable
             return
         }
         let provider = activeProvider
         if let immediate = provider.timeline(for: track) {
-            loadedTrackID = track.id
+            loadedKey = key
             loadState = (!immediate.instrumental && immediate.isEmpty) ? .unavailable : .loaded(immediate)
             return
         }
 
-        let targetID = track.id
-        loadedTrackID = targetID
+        loadedKey = key
         loadState = .loading
 
         let queryTrack: TrackItem
-        if track.durationSeconds <= 0 && playback.durationSeconds > 0 {
+        if track.durationSeconds <= 0 && key.durationSeconds > 0 {
             queryTrack = TrackItem(
                 id: track.id,
                 title: track.title,
                 artistName: track.artistName,
                 albumTitle: track.albumTitle,
-                durationSeconds: Int(playback.durationSeconds.rounded()),
+                durationSeconds: key.durationSeconds,
                 isExplicit: track.isExplicit,
                 accentHex: track.accentHex,
                 artworkURL: track.artworkURL
@@ -143,8 +156,7 @@ struct WordSyncedLyricsView: View {
 
         do {
             let fetched = try await provider.loadTimeline(for: queryTrack)
-            guard !Task.isCancelled, currentTrack?.id == targetID else { return }
-            loadedTrackID = targetID
+            guard !Task.isCancelled, key == lyricsLoadKey else { return }
             if let fetched, fetched.instrumental || !fetched.isEmpty {
                 loadState = .loaded(fetched)
             } else {
@@ -153,17 +165,18 @@ struct WordSyncedLyricsView: View {
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, currentTrack?.id == targetID else { return }
-            loadedTrackID = targetID
+            guard !Task.isCancelled, key == lyricsLoadKey else { return }
             loadState = .failed(Self.friendlyErrorMessage(for: error))
         }
     }
 
     private func retryLoad() {
         guard let trackID = currentTrack?.id else { return }
+        let key = lyricsLoadKey
         let provider = activeProvider
         Task { @MainActor in
             await provider.invalidateCache(forTrackID: trackID)
+            guard key == lyricsLoadKey else { return }
             reloadNonce += 1
         }
     }
@@ -354,9 +367,9 @@ struct WordSyncedLyricsView: View {
         } else if let timeline, !timeline.isEmpty {
             lyricsScrollView(timeline: timeline, accent: accent)
         } else if let track, !track.isPodcastEpisode,
-                  loadedTrackID != track.id || loadState == .loading {
+                  loadedKey != lyricsLoadKey || loadState == .loading {
             loadingStateView(accent: accent)
-        } else if let track, loadedTrackID == track.id, case .failed(let message) = loadState {
+        } else if loadedKey == lyricsLoadKey, case .failed(let message) = loadState {
             errorStateView(message: message, accent: accent)
         } else {
             emptyStateView(

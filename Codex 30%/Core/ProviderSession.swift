@@ -54,6 +54,8 @@ enum ProviderSession: Sendable {
     }
 
     func play(_ song: CatalogSong) async throws {
+        try await page.waitForMediaPause()
+        try Task.checkCancellation()
         switch self {
         case .spotify(let session):
             try await session.play(song)
@@ -85,8 +87,8 @@ enum ProviderSession: Sendable {
         }
     }
 
-    func stop() {
-        page.stopMedia()
+    func stop(discardPendingPlay: Bool = false) {
+        page.stopMedia(discardPendingPlay: discardPendingPlay)
         clearSelection()
     }
 }

@@ -126,6 +126,7 @@ final class SpotifyWebSession {
         guard signedIn else { throw CatalogFailure.signedOut }
         let generation = page.channel.generation
         _ = try await page.request("play", args: ["uri": song.uri])
+        try Task.checkCancellation()
         guard page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
         guard request == selectionRevision else { throw CancellationError() }
         requestedTrack = (song.uri, generation)
@@ -264,12 +265,26 @@ final class SpotifyWebSession {
                     return true;
                 }
             };
+            const endedMedia = new WeakSet();
+            const playingURIs = new WeakMap();
+            document.addEventListener("playing", event => {
+                try {
+                    endedMedia.delete(event.target);
+                    const current = commands.state();
+                    if (current?.ad) playingURIs.set(event.target, null);
+                    else if (current?.uri) playingURIs.set(event.target, current.uri);
+                    else playingURIs.delete(event.target);
+                } catch (_) {}
+            }, true);
             document.addEventListener("ended", event => {
                 if (!event.target?.ended) return;
                 try {
                     const current = commands.state();
+                    if (endedMedia.has(event.target) ||
+                        (playingURIs.has(event.target) && playingURIs.get(event.target) !== current?.uri)) return;
                     if (current?.uri && !current.ad && current.duration > 0 &&
                         event.target.currentTime >= current.duration - 1) {
+                        endedMedia.add(event.target);
                         post({type: "ended", uri: current.uri});
                     }
                 } catch (_) {}

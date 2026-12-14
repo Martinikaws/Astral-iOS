@@ -152,6 +152,7 @@ struct OnboardingView: View {
             .contentShape(RoundedRectangle(cornerRadius: lookStore.tokens.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(session.isSigningOut)
         .accessibilityLabel("Continue with \(provider.displayName)")
         .accessibilityHint(
             provider.coreSite != nil

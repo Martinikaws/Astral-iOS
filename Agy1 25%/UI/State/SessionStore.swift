@@ -47,6 +47,7 @@ final class SessionStore: ObservableObject {
     @Published private(set) var coreGeneration: Int = 0
     @Published private(set) var signInState: AstralCoreService.SignInState = .idle
     @Published private(set) var isRestoring: Bool = false
+    @Published private(set) var isSigningOut: Bool = false
     /// Tracks whether `ProviderSignInSheetView` is actively presenting `core.signInView`, so
     /// `RootFlowView` only keeps `core.signInView` mounted off-sheet when the sheet is closed.
     @Published var isSignInSheetPresented: Bool = false
@@ -77,7 +78,7 @@ final class SessionStore: ObservableObject {
     /// Reopens the provider page on launch. If the stored web session is still valid the service reports
     /// `.signedIn` and the app goes straight to the main shell; otherwise the welcome screen stays.
     func restoreSessionIfPossible() {
-        guard core == nil,
+        guard !isSigningOut, core == nil,
               authStage == .welcome,
               let raw = defaults.string(forKey: Self.lastProviderKey),
               let provider = AccountProvider(rawValue: raw),
@@ -92,6 +93,7 @@ final class SessionStore: ObservableObject {
     /// sheet can host `signInView`. Returns nil for the offline preview provider.
     @discardableResult
     func beginSignIn(provider: AccountProvider) -> AstralCoreService? {
+        guard !isSigningOut else { return nil }
         guard let site = provider.coreSite else {
             signInOffline()
             return nil
@@ -113,7 +115,6 @@ final class SessionStore: ObservableObject {
     func cancelRestore() {
         isRestoring = false
         if authStage != .signedIn {
-            core?.stop()
             discardCore()
         }
     }
@@ -122,11 +123,15 @@ final class SessionStore: ObservableObject {
     func cancelSignIn() {
         isSignInSheetPresented = false
         guard authStage != .signedIn else { return }
-        core?.stop()
+        if core?.signInState == .signedIn {
+            coreSignInStateChanged(.signedIn)
+            return
+        }
         discardCore()
     }
 
     func signInOffline() {
+        guard !isSigningOut else { return }
         discardCore()
         selectedProvider = .none
         currentAccount = AccountSummary(
@@ -140,15 +145,17 @@ final class SessionStore: ObservableObject {
     }
 
     func signOut() {
+        guard !isSigningOut else { return }
+        isSigningOut = true
         isSignInSheetPresented = false
-        core?.stop()
         discardCore()
         currentAccount = nil
         authStage = .welcome
         isRestoring = false
         defaults.removeObject(forKey: Self.lastProviderKey)
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             await Self.clearProviderWebsiteData()
+            self?.isSigningOut = false
         }
     }
 
@@ -163,9 +170,10 @@ final class SessionStore: ObservableObject {
         coreGeneration &+= 1
         coreDidChange?(service)
         signInState = service.signInState
-        signInObservation = service.$signInState.sink { [weak self] state in
-            Task { @MainActor [weak self] in
-                self?.coreSignInStateChanged(state)
+        signInObservation = service.$signInState.sink { [weak self, weak service] _ in
+            Task { @MainActor [weak self, weak service] in
+                guard let self, let service, self.core === service else { return }
+                self.coreSignInStateChanged(service.signInState)
             }
         }
         return service
@@ -176,8 +184,9 @@ final class SessionStore: ObservableObject {
         if !preserveSheetFlag {
             isSignInSheetPresented = false
         }
-        if core != nil {
-            core = nil
+        if let core {
+            core.stop()
+            self.core = nil
             coreGeneration &+= 1
             coreDidChange?(nil)
         }
@@ -190,7 +199,6 @@ final class SessionStore: ObservableObject {
         switch state {
         case .signedIn:
             isRestoring = false
-            isSignInSheetPresented = false
             currentAccount = Self.accountSummary(for: selectedProvider)
             defaults.set(selectedProvider.rawValue, forKey: Self.lastProviderKey)
             authStage = .signedIn
@@ -200,6 +208,7 @@ final class SessionStore: ObservableObject {
                 // The provider session expired: back to the welcome screen to sign in again.
                 authStage = .welcome
                 currentAccount = nil
+                discardCore()
             }
         case .failed:
             isRestoring = false

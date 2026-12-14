@@ -105,20 +105,23 @@ final class YouTubeMusicSession {
     }
 
     func search(_ term: String) async throws -> [CatalogSong] {
-        let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
-        return try await read(endpoint: "search") { session in
-            try await CatalogRead.youtubeSearch(term, version: session.version,
-                cookie: session.cookie, authorization: session.authorization, userAgent: session.userAgent,
-                language: session.language, country: session.country)
-        }
+        CatalogRead.youtubeRows(try await searchResponse(term))
     }
 
     func searchCollections(_ term: String) async throws -> [CatalogCollection] {
+        CatalogRead.youtubeCollections(try await searchResponse(term))
+    }
+
+    func searchCatalog(_ term: String) async throws -> (songs: [CatalogSong], collections: [CatalogCollection]) {
+        let response = try await searchResponse(term)
+        return (CatalogRead.youtubeRows(response), CatalogRead.youtubeCollections(response))
+    }
+
+    private func searchResponse(_ term: String) async throws -> CatalogRead.Object {
         let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
+        guard !term.isEmpty else { return [:] }
         return try await read(endpoint: "search") { session in
-            try await CatalogRead.youtubeCollectionSearch(term, version: session.version,
+            try await CatalogRead.youtubeSearch(term, version: session.version,
                 cookie: session.cookie, authorization: session.authorization, userAgent: session.userAgent,
                 language: session.language, country: session.country)
         }
@@ -240,10 +243,13 @@ final class YouTubeMusicSession {
                 throw CancellationError()
             }
             let current = try await playbackState()
+            try Task.checkCancellation()
+            guard generation == page.channel.generation, requestedVideoID == id else {
+                throw CancellationError()
+            }
             if let state = current {
                 if state.ad { return }
                 if state.videoID == id {
-                    guard requestedVideoID == id else { throw CancellationError() }
                     if state.paused { try await resumeTrack() }
                     return
                 }

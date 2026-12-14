@@ -40,7 +40,7 @@ final class NowPlayingControls {
     private var availability: CommandAvailability?
     private var lastPublished: (metadata: PublishedMetadata, at: Date)?
 
-    func bind(canGoNext: Bool, canGoBack: Bool, canSeek: Bool,
+    func bind(availability: CommandAvailability,
               perform: @escaping @MainActor @Sendable (Action) -> Void) {
         removeTargets()
         isOwningNowPlaying = true
@@ -74,14 +74,7 @@ final class NowPlayingControls {
         }
         targets.add(seekCommand, token: seekToken)
 
-        let nextAvailability = CommandAvailability(
-            canPlay: true,
-            canPause: true,
-            canGoNext: canGoNext,
-            canGoBack: canGoBack,
-            canSeek: canSeek
-        )
-        applyAvailability(nextAvailability, to: commands)
+        applyAvailability(availability, to: commands)
     }
 
     /// Updates `MPRemoteCommand.isEnabled` without tearing down and re-registering targets.

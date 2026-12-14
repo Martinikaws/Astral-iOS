@@ -33,9 +33,11 @@ final class AstralCoreService: ObservableObject {
     private let audio = AVAudioSession.sharedInstance()
     private let tasks = ServiceTasks()
     private let notifications = CoreNotifications()
-    private var revision = 0
+    private(set) var revision = 0
     private var stateRequest = 0
     private var webActive = false
+    private var webTransportInProgress = false
+    private var pendingWebEnd = false
     private var isInBackground = false
     private var webInterrupted = false
     private var webWantedPlayback = false
@@ -43,7 +45,7 @@ final class AstralCoreService: ObservableObject {
     private var elapsed: TimeInterval = 0
     private var currentDuration: TimeInterval = 0
     private var currentBuffering = false
-    private var paused = true
+    @Published private var paused = true
     private var showingAd = false
 
     init(provider: ProviderPage.Site, dataStore: WKWebsiteDataStore? = nil) {
@@ -51,8 +53,13 @@ final class AstralCoreService: ObservableObject {
         session.page.phaseChanged = { [weak self] phase in self?.pageChanged(phase) }
         session.page.channel.mediaEnded = { [weak self] uri in
             guard let self, self.webActive, self.queue.current?.song.uri == uri,
-                  !self.showingAd else { return }
-            self.trackEnded()
+                  !self.isChangingTrack else { return }
+            self.showingAd = false
+            if self.webTransportInProgress {
+                self.pendingWebEnd = true
+            } else {
+                self.trackEnded()
+            }
         }
         player.stateChanged = { [weak self] state, updateLockScreen in
             guard let self, !self.webActive, let song = state.song,
@@ -61,7 +68,8 @@ final class AstralCoreService: ObservableObject {
             self.elapsed = state.elapsed
             self.currentDuration = state.duration ?? 0
             self.currentBuffering = state.phase == .buffering
-            self.paused = state.phase == .paused || state.phase == .interrupted
+            let nowPaused = state.phase == .paused || state.phase == .interrupted
+            if self.paused != nowPaused { self.paused = nowPaused }
             self.updateCommandStates()
             if updateLockScreen {
                 self.publishMetadata(
@@ -71,7 +79,16 @@ final class AstralCoreService: ObservableObject {
                 )
             }
         }
-        player.finished = { [weak self] in self?.trackEnded() }
+        player.finished = { [weak self] in
+            guard let self else { return }
+            if self.isChangingTrack {
+                // The old native item can finish while a web selection waits for its page.
+                self.reading = nil
+                self.updateQueueControls()
+            } else {
+                self.trackEnded()
+            }
+        }
         player.failed = { [weak self] error in
             guard let self, !self.webActive else { return }
             self.record(error ?? PlaybackFailure.loadingFailed, isPlayback: true)
@@ -107,14 +124,13 @@ final class AstralCoreService: ObservableObject {
             signInState = .failed
             record(reason)
         case .ready:
-            tasks.signInCheck = Task { @MainActor [weak self] in
-                guard let self else { return }
+            tasks.signInCheck = Task { @MainActor [weak self, session] in
                 do {
-                    let signedIn = try await self.session.signedIn()
-                    guard !Task.isCancelled else { return }
+                    let signedIn = try await session.signedIn()
+                    guard let self, !Task.isCancelled else { return }
                     self.signInState = signedIn ? .signedIn : .needsSignIn
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard let self, !Task.isCancelled else { return }
                     self.signInState = .failed
                     self.record(error)
                 }
@@ -155,6 +171,9 @@ final class AstralCoreService: ObservableObject {
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
+                        if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
+                            throw error
+                        }
                         if firstError == nil { firstError = error }
                     }
                 }
@@ -175,11 +194,29 @@ final class AstralCoreService: ObservableObject {
         }
     }
 
+    func searchCatalog(_ term: String) async throws -> (songs: [CatalogSong], collections: [CatalogCollection]) {
+        if case .youtubeMusic(let account) = session {
+            return try await catalog { try await account.searchCatalog(term) }
+        }
+        let songs = try await search(term)
+        do {
+            return (songs, try await searchCollections(term))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
+                throw error
+            }
+            return (songs, [])
+        }
+    }
+
     private func catalog<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
         lastError = nil
         do {
-            if session.page.phase == .idle { session.page.open() }
+            session.page.openIfNeeded()
             try await session.page.waitUntilReady()
             let value = try await operation()
             try Task.checkCancellation()
@@ -247,6 +284,10 @@ final class AstralCoreService: ObservableObject {
 
     func pause() async throws { try await transport(.pause) }
 
+    func togglePlayPause() async throws {
+        if paused || reading == nil { try await resume() } else { try await pause() }
+    }
+
     func resume() async throws {
         if reading == nil {
             guard let index = queue.index ?? queue.nextIndex else { throw PlaybackFailure.ended }
@@ -268,11 +309,14 @@ final class AstralCoreService: ObservableObject {
     }
 
     private func changeTrack(_ operation: @MainActor () async throws -> Void) async throws {
-        guard !isChangingTrack else { throw PlaybackFailure.busy }
+        guard !isChangingTrack, !webTransportInProgress else { throw PlaybackFailure.busy }
         guard !showingAd else { throw PlaybackFailure.unavailable }
         try Task.checkCancellation()
         isChangingTrack = true
-        defer { isChangingTrack = false }
+        defer {
+            isChangingTrack = false
+            updateCommandStates()
+        }
         lastError = nil
         lastPlaybackError = nil
         do {
@@ -291,10 +335,11 @@ final class AstralCoreService: ObservableObject {
         }
 
         let before = revision
-        if session.page.phase == .idle { session.page.open() }
+        session.page.openIfNeeded()
         try await session.page.waitUntilReady(while: { self.revision == before })
         try Task.checkCancellation()
         guard before == revision else { throw CancellationError() }
+        guard !showingAd else { throw PlaybackFailure.unavailable }
         begin(target)
         let token = revision
         player.stop()
@@ -321,7 +366,7 @@ final class AstralCoreService: ObservableObject {
             monitorWebPlayback(token: token)
         } catch {
             guard token == revision else { throw CancellationError() }
-            endPlayback()
+            endPlayback(discardPendingPlay: true)
             throw error
         }
     }
@@ -357,6 +402,8 @@ final class AstralCoreService: ObservableObject {
             }
         }
         webActive = false
+        webTransportInProgress = false
+        pendingWebEnd = false
         webInterrupted = false
         webWantedPlayback = false
         controlsBound = false
@@ -370,18 +417,21 @@ final class AstralCoreService: ObservableObject {
         showingAd = false
     }
 
-    private func endPlayback() {
+    private func endPlayback(discardPendingPlay: Bool = false) {
         revision += 1
+        let hadPendingPlay = tasks.webStart != nil
         tasks.webStart?.cancel()
         tasks.monitor?.cancel()
         tasks.monitor = nil
         tasks.foregroundSync?.cancel()
         tasks.foregroundSync = nil
         if webActive {
-            session.stop()
+            session.stop(discardPendingPlay: discardPendingPlay || hadPendingPlay || webTransportInProgress)
             try? audio.setActive(false, options: .notifyOthersOnDeactivation)
         }
         webActive = false
+        webTransportInProgress = false
+        pendingWebEnd = false
         webInterrupted = false
         webWantedPlayback = false
         controlsBound = false
@@ -425,16 +475,31 @@ final class AstralCoreService: ObservableObject {
     }
 
     private func transport(_ action: NowPlayingControls.Action) async throws {
-        guard !isChangingTrack else { throw PlaybackFailure.busy }
+        guard !isChangingTrack, !webTransportInProgress else { throw PlaybackFailure.busy }
         guard reading != nil, !showingAd else { throw PlaybackFailure.unavailable }
+        if case .opening? = reading { throw PlaybackFailure.busy }
         let token = revision
         lastError = nil
         lastPlaybackError = nil
         do {
             if webActive {
+                webTransportInProgress = true
+                stateRequest += 1
+                updateCommandStates()
+                defer {
+                    if token == revision {
+                        webTransportInProgress = false
+                        if pendingWebEnd {
+                            pendingWebEnd = false
+                            trackEnded()
+                        } else {
+                            updateCommandStates()
+                        }
+                    }
+                }
                 if case .play = action {
-                    webInterrupted = false
                     webWantedPlayback = true
+                    guard !webInterrupted else { return }
                     try audio.setCategory(.playback, mode: .default)
                     try audio.setActive(true)
                 } else if case .pause = action {
@@ -452,16 +517,8 @@ final class AstralCoreService: ObservableObject {
                 default:
                     break
                 }
-                do {
-                    try await readWebState(token: token, forceLockScreen: true)
-                } catch {
-                    if error is CancellationError || !isInBackground { throw error }
-                    // When backgrounded, WebKit may throttle the follow-up state poll even
-                    // if the transport command succeeded; keep lock-screen metadata fresh.
-                    updateCommandStates()
-                    publishMetadata(duration: currentDuration, playing: !paused && !currentBuffering,
-                                    interrupted: webInterrupted, force: true)
-                }
+                publishMetadata(duration: currentDuration, playing: !paused && !currentBuffering,
+                                interrupted: webInterrupted, force: true)
             } else {
                 switch action {
                 case .play: try player.resume()
@@ -487,11 +544,7 @@ final class AstralCoreService: ObservableObject {
         }
         let availability = currentCommandAvailability()
         if !controlsBound {
-            controls.bind(
-                canGoNext: availability.canGoNext,
-                canGoBack: availability.canGoBack,
-                canSeek: availability.canSeek
-            ) { [weak self] action in
+            controls.bind(availability: availability) { [weak self] action in
                 guard let self else { return }
                 let token = self.revision
                 Task { @MainActor [weak self] in
@@ -500,8 +553,7 @@ final class AstralCoreService: ObservableObject {
                         switch action {
                         case .next: try await self.next()
                         case .previous: try await self.previous()
-                        case .toggle:
-                            if self.paused { try await self.resume() } else { try await self.pause() }
+                        case .toggle: try await self.togglePlayPause()
                         default: try await self.transport(action)
                         }
                     } catch {
@@ -530,12 +582,16 @@ final class AstralCoreService: ObservableObject {
         } else {
             effectiveDuration = 0
         }
+        let ready: Bool
+        if case .opening? = reading { ready = false }
+        else { ready = !isChangingTrack && !webTransportInProgress }
+        let canSeek = ready && !currentBuffering && effectiveDuration > 0
         return NowPlayingControls.CommandAvailability(
-            canPlay: true,
-            canPause: true,
-            canGoNext: queue.nextIndex != nil,
-            canGoBack: queue.hasPreviousPlayable || elapsed > 3,
-            canSeek: effectiveDuration > 0
+            canPlay: ready && paused,
+            canPause: ready && !paused,
+            canGoNext: !isChangingTrack && !webTransportInProgress && queue.nextIndex != nil,
+            canGoBack: ready && (queue.hasPreviousPlayable || canSeek),
+            canSeek: canSeek
         )
     }
 
@@ -551,14 +607,14 @@ final class AstralCoreService: ObservableObject {
         case .spotify(let state):
             publishMetadata(
                 duration: state.duration,
-                playing: !state.paused && !state.buffering,
+                playing: !paused && !currentBuffering,
                 interrupted: webInterrupted,
                 force: force
             )
         case .youtube(let state):
             publishMetadata(
                 duration: state.duration,
-                playing: !state.paused && !state.buffering,
+                playing: !paused && !currentBuffering,
                 interrupted: webInterrupted,
                 force: force
             )
@@ -604,7 +660,6 @@ final class AstralCoreService: ObservableObject {
             let mayResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
             Task { @MainActor [weak self] in
                 guard let self, self.webActive else { return }
-                let token = self.revision
                 switch type {
                 case .began:
                     if !self.webInterrupted {
@@ -612,12 +667,13 @@ final class AstralCoreService: ObservableObject {
                     }
                     self.webInterrupted = true
                     self.paused = true
+                    self.updateCommandStates()
                     if !self.showingAd {
                         self.publishCurrentReadingMetadata(force: true)
                         try? await self.session.transport(.pause)
                     }
                 case .ended:
-                    guard self.webInterrupted, token == self.revision else { return }
+                    guard self.webInterrupted else { return }
                     self.webInterrupted = false
                     if mayResume && self.webWantedPlayback && !self.showingAd {
                         try? await self.resume()
@@ -674,7 +730,7 @@ final class AstralCoreService: ObservableObject {
             while !Task.isCancelled {
                 do {
                     guard let self, self.revision == token else { return }
-                    if !self.isInBackground {
+                    if !self.isInBackground, !self.webTransportInProgress {
                         // Only poll evaluateJavaScript in the foreground: iOS WebKit throttles
                         // JS timers/replies in background, which would otherwise trigger false
                         // timeout errors and stop active audio. Lock-screen time advances via
@@ -690,7 +746,7 @@ final class AstralCoreService: ObservableObject {
                     }
                 } catch {
                     guard let self, self.revision == token, !Task.isCancelled else { return }
-                    if !self.isInBackground {
+                    if !self.isInBackground, !self.webTransportInProgress {
                         let isTransient: Bool = {
                             if let pageError = error as? PageChannel.Failure, pageError == .timeout { return true }
                             if let catError = error as? CatalogFailure, catError == .malformed { return true }
@@ -712,40 +768,52 @@ final class AstralCoreService: ObservableObject {
 
     @discardableResult
     private func readWebState(token: Int, forceLockScreen: Bool = false) async throws -> Bool {
-        guard let song = queue.current?.song, token == revision else { return false }
+        guard let song = queue.current?.song, token == revision, !webTransportInProgress else { return true }
         stateRequest += 1
         let request = stateRequest
         let wasAd = showingAd
+        let nextReading: Reading
+        let position: TimeInterval
         let duration: TimeInterval
         let buffering: Bool
-        switch session {
-        case .spotify(let account):
-            let value = try await account.playbackState()
+        let providerPaused: Bool
+        let ad: Bool
+        do {
+            switch session {
+            case .spotify(let account):
+                let value = try await account.playbackState()
+                guard revision == token, request == stateRequest else { return true }
+                guard let state = value, state.ad || state.uri == song.uri else { return false }
+                nextReading = .spotify(state)
+                position = state.position
+                providerPaused = state.paused
+                ad = state.ad
+                duration = state.duration
+                buffering = state.buffering
+            case .youtubeMusic(let account):
+                let value = try await account.playbackState()
+                guard revision == token, request == stateRequest else { return true }
+                guard let state = value,
+                      state.ad || state.videoID.map({ "ytmusic:track:" + $0 }) == song.uri else { return false }
+                nextReading = .youtube(state)
+                position = state.position
+                providerPaused = state.paused
+                ad = state.ad
+                duration = state.duration
+                buffering = state.buffering
+            }
+        } catch {
             guard revision == token, request == stateRequest else { return true }
-            guard let state = value, state.ad || state.uri == song.uri else { return false }
-            reading = .spotify(state)
-            elapsed = state.position
-            paused = state.paused
-            showingAd = state.ad
-            duration = state.duration
-            buffering = state.buffering
-        case .youtubeMusic(let account):
-            let value = try await account.playbackState()
-            guard revision == token, request == stateRequest else { return true }
-            guard let state = value,
-                  state.ad || state.videoID.map({ "ytmusic:track:" + $0 }) == song.uri else { return false }
-            reading = .youtube(state)
-            elapsed = state.position
-            paused = state.paused
-            showingAd = state.ad
-            duration = state.duration
-            buffering = state.buffering
+            throw error
         }
+        elapsed = position
+        showingAd = ad
         currentDuration = duration
         currentBuffering = buffering
-        if !webInterrupted {
-            webWantedPlayback = !paused
-        }
+        let nowPaused = webInterrupted || providerPaused
+        if paused != nowPaused { paused = nowPaused }
+        if !webInterrupted { webWantedPlayback = !providerPaused }
+        reading = nextReading
         if wasAd != showingAd {
             updateQueueControls()
         } else if !showingAd {
@@ -759,6 +827,7 @@ final class AstralCoreService: ObservableObject {
     private func record(_ error: Error, isPlayback: Bool = false) {
         guard !(error is CancellationError), !Task.isCancelled else { return }
         if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
+            tasks.signInCheck?.cancel()
             signInState = .needsSignIn
         }
         // Only show known, credential-free messages in the UI.
@@ -833,8 +902,16 @@ extension AstralCoreService: CatalogService {
                                     isPaused: state.phase == .paused || state.phase == .interrupted,
                                     isBuffering: state.phase == .buffering, isAd: false,
                                     position: state.elapsed, duration: state.duration ?? 0)
-        case .spotify(let state): return PlaybackSnapshot(state)
-        case .youtube(let state): return PlaybackSnapshot(state)
+        case .spotify(let state):
+            var snapshot = PlaybackSnapshot(state)
+            snapshot.isPaused = paused || webInterrupted
+            snapshot.position = elapsed
+            return snapshot
+        case .youtube(let state):
+            var snapshot = PlaybackSnapshot(state)
+            snapshot.isPaused = paused || webInterrupted
+            snapshot.position = elapsed
+            return snapshot
         }
     }
 }

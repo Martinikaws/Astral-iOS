@@ -7,6 +7,7 @@ import SwiftUI
 private struct SearchTaskKey: Equatable {
     let nonce: Int
     let term: String
+    let catalogGeneration: Int
 }
 
 @MainActor
@@ -43,6 +44,7 @@ struct SearchView: View {
     }
 
     var body: some View {
+        let key = searchTaskKey
         ZStack {
             AstralLookBackdrop()
 
@@ -83,16 +85,8 @@ struct SearchView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .searchable(text: $query, prompt: "Songs, albums, playlists")
-        .task(id: SearchTaskKey(nonce: searchNonce, term: trimmedQuery)) {
-            await runSearch()
-        }
-        .onChange(of: catalog.attachGeneration) { _ in
-            outcome = nil
-            searchError = nil
-            isSearching = false
-            if !trimmedQuery.isEmpty {
-                searchNonce &+= 1
-            }
+        .task(id: key) {
+            await runSearch(key: key)
         }
     }
 
@@ -174,13 +168,21 @@ struct SearchView: View {
         }
     }
 
-    private func runSearch() async {
-        let term = trimmedQuery
+    private var searchTaskKey: SearchTaskKey {
+        SearchTaskKey(nonce: searchNonce, term: trimmedQuery, catalogGeneration: catalog.attachGeneration)
+    }
+
+    private func runSearch(key: SearchTaskKey) async {
+        guard !Task.isCancelled, key == searchTaskKey else { return }
+        let term = key.term
+        outcome = nil
+        searchError = nil
+        isSearching = !term.isEmpty
         guard !term.isEmpty else {
-            outcome = nil
-            searchError = nil
-            isSearching = false
             return
+        }
+        defer {
+            if key == searchTaskKey, !Task.isCancelled { isSearching = false }
         }
 
         // Debounce: typing restarts this task, and cancellation also cancels the in-flight core request.
@@ -190,17 +192,15 @@ struct SearchView: View {
             return
         }
 
-        isSearching = true
-        searchError = nil
-        defer { isSearching = false }
         do {
+            guard !Task.isCancelled, key == searchTaskKey else { return }
             let result = try await catalog.search(term)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == searchTaskKey else { return }
             outcome = result
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == searchTaskKey else { return }
             outcome = nil
             searchError = catalog.message(for: error)
         }

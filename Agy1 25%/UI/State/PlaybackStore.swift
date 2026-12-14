@@ -76,6 +76,7 @@ final class PlaybackStore: ObservableObject {
     private var coreObservation: AnyCancellable?
     private var seekTask: Task<Void, Never>?
     private var seekHoldUntil: Date = .distantPast
+    private var observedRevision: Int?
     private var lastSeenCoreError: String?
     private var likedTrackCache: [String: TrackItem] = [:]
 
@@ -126,6 +127,7 @@ final class PlaybackStore: ObservableObject {
         seekTask?.cancel()
         seekTask = nil
         core = newCore
+        observedRevision = nil
         resetPlaybackState()
         clearSessionState()
         guard let newCore else { return }
@@ -176,6 +178,12 @@ final class PlaybackStore: ObservableObject {
 
     private func syncFromCore() {
         guard let core else { return }
+        if observedRevision != core.revision {
+            observedRevision = core.revision
+            seekTask?.cancel()
+            seekTask = nil
+            seekHoldUntil = .distantPast
+        }
 
         let newQueue = core.queue.entries.map { TrackItem($0.song) }
         if newQueue != queue {
@@ -189,9 +197,6 @@ final class PlaybackStore: ObservableObject {
         let newCurrent = core.queue.current.map { TrackItem($0.song) }
         if newCurrent != currentTrack {
             currentTrack = newCurrent
-            if let newCurrent {
-                noteRecentlyPlayed(newCurrent)
-            }
         }
 
         if let snapshot: PlaybackSnapshot = core.playback {
@@ -199,6 +204,10 @@ final class PlaybackStore: ObservableObject {
             if isPlaying != playingNow { isPlaying = playingNow }
             if isBuffering != snapshot.isBuffering { isBuffering = snapshot.isBuffering }
             if isAdPlaying != snapshot.isAd { isAdPlaying = snapshot.isAd }
+            if let newCurrent, playingNow, !snapshot.isBuffering, !snapshot.isAd,
+               recentlyPlayed.first?.id != newCurrent.id {
+                noteRecentlyPlayed(newCurrent)
+            }
 
             let duration = snapshot.duration.isFinite ? max(0, snapshot.duration) : 0
             if liveDurationSeconds != duration { liveDurationSeconds = duration }
@@ -236,23 +245,25 @@ final class PlaybackStore: ObservableObject {
 
     private func report(_ error: Error) {
         if error is CancellationError { return }
-        let message = core?.lastPlaybackError
-            ?? (error as? PlaybackFailure)?.errorDescription
+        let message = (error as? PlaybackFailure)?.errorDescription
+            ?? core?.lastPlaybackError
             ?? "Playback failed. Try again."
         lastSeenCoreError = core?.lastPlaybackError
         errorMessage = message
     }
 
-    /// Runs one async core command, then re-reads the core so optimistic UI state is corrected.
+    /// Runs one async core command and reads back the result while the same service is attached.
     private func runCore(_ operation: @escaping @MainActor (AstralCoreService) async throws -> Void) {
         guard let core else { return }
         Task { @MainActor [weak self] in
+            guard self?.core === core else { return }
             do {
                 try await operation(core)
             } catch {
+                guard self?.core === core else { return }
                 self?.report(error)
             }
-            self?.syncFromCore()
+            if self?.core === core { self?.syncFromCore() }
         }
     }
 
@@ -307,8 +318,17 @@ final class PlaybackStore: ObservableObject {
 
     // MARK: - Transport
 
+    func playCollection(_ tracks: [TrackItem]) {
+        guard let index = tracks.firstIndex(where: { !isLive || registry.song(for: $0.id)?.playable == true }) else {
+            errorMessage = "This collection has no playable tracks."
+            return
+        }
+        play(tracks[index], queue: tracks, startingAt: index)
+    }
+
     func play(_ track: TrackItem, queue: [TrackItem]? = nil, startingAt requestedIndex: Int? = nil) {
-        if isLive {
+        if let core {
+            guard !core.isChangingTrack else { return }
             guard !isAdPlaying else { return }
             let list: [TrackItem]
             let desiredIndex: Int?
@@ -346,11 +366,6 @@ final class PlaybackStore: ObservableObject {
             }
 
             errorMessage = nil
-            currentTrack = track
-            currentQueueIndex = startIndex
-            currentTimeSeconds = 0
-            isPlaying = true
-            isBuffering = true
             runCore { core in
                 try await core.play(songs, startingAt: startIndex)
             }
@@ -372,14 +387,9 @@ final class PlaybackStore: ObservableObject {
 
     func selectQueueItem(at index: Int) {
         guard queue.indices.contains(index) else { return }
-        if isLive {
-            guard !isAdPlaying else { return }
+        if let core {
+            guard !isAdPlaying, !core.isChangingTrack else { return }
             errorMessage = nil
-            currentTrack = queue[index]
-            currentQueueIndex = index
-            currentTimeSeconds = 0
-            isPlaying = true
-            isBuffering = true
             runCore { core in
                 try await core.select(at: index)
             }
@@ -393,17 +403,9 @@ final class PlaybackStore: ObservableObject {
     }
 
     func togglePlayPause() {
-        if isLive {
-            guard currentTrack != nil, !isAdPlaying else { return }
-            let wasPlaying = isPlaying
-            isPlaying.toggle()
-            runCore { core in
-                if wasPlaying {
-                    try await core.pause()
-                } else {
-                    try await core.resume()
-                }
-            }
+        if let core {
+            guard currentTrack != nil, !isAdPlaying, !core.isChangingTrack else { return }
+            runCore { core in try await core.togglePlayPause() }
             return
         }
 
@@ -419,8 +421,8 @@ final class PlaybackStore: ObservableObject {
     }
 
     func nextTrack() {
-        if isLive {
-            guard !isAdPlaying else { return }
+        if let core {
+            guard !isAdPlaying, !core.isChangingTrack, core.queue.nextIndex != nil else { return }
             runCore { core in try await core.next() }
             return
         }
@@ -451,8 +453,8 @@ final class PlaybackStore: ObservableObject {
     }
 
     func previousTrack() {
-        if isLive {
-            guard !isAdPlaying else { return }
+        if let core {
+            guard !isAdPlaying, !core.isChangingTrack, core.queue.index != nil else { return }
             // The core restarts the track when more than three seconds have elapsed, like Android.
             runCore { core in try await core.previous() }
             return
@@ -483,28 +485,38 @@ final class PlaybackStore: ObservableObject {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
-        if isLive && isAdPlaying { return }
+        if let core {
+            guard observedRevision == core.revision, !isAdPlaying, !core.isChangingTrack,
+                  core.playback?.isBuffering == false else { return }
+        }
         let upperBound = max(0, durationSeconds)
         let target = min(max(0, seconds), upperBound)
         currentTimeSeconds = target
 
-        guard isLive, currentTrack != nil else { return }
+        guard let core, currentTrack != nil else { return }
+        let revision = core.revision
 
         // The scrubber calls this on every drag change; only the last position reaches the core.
         seekHoldUntil = Date().addingTimeInterval(1.5)
         seekTask?.cancel()
-        seekTask = Task { @MainActor [weak self] in
+        seekTask = Task { @MainActor [weak self, weak core] in
             do {
                 try await Task.sleep(nanoseconds: 300_000_000)
             } catch {
                 return
             }
-            guard !Task.isCancelled, let self, let core = self.core else { return }
+            guard !Task.isCancelled, let self, let core, self.core === core,
+                  core.revision == revision else { return }
             do {
                 try await core.seek(to: target)
             } catch {
+                guard !Task.isCancelled, self.core === core, core.revision == revision else { return }
                 self.report(error)
+                self.seekHoldUntil = .distantPast
+                self.syncFromCore()
+                return
             }
+            guard !Task.isCancelled, self.core === core, core.revision == revision else { return }
             self.seekHoldUntil = Date().addingTimeInterval(1.0)
             self.syncFromCore()
         }
@@ -663,12 +675,12 @@ final class PlaybackStore: ObservableObject {
 
         if isLive {
             guard let core else { return }
-            do {
-                for offset in validOffsets.sorted(by: >) {
-                    try core.remove(at: offset)
-                }
-            } catch PlaybackFailure.invalidIndex {
+            if let index = core.queue.index, validOffsets.contains(index) {
                 errorMessage = "The track that is playing cannot be removed from the queue."
+                return
+            }
+            do {
+                for offset in validOffsets.sorted(by: >) { try core.remove(at: offset) }
             } catch {
                 report(error)
             }

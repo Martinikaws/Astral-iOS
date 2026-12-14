@@ -143,7 +143,6 @@ private struct ProviderSignInContent: View {
         }
         .onAppear {
             if core.signInState == .signedIn {
-                session.isSignInSheetPresented = false
                 dismiss()
             }
         }

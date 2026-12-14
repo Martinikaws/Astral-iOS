@@ -34,6 +34,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var navigation: WKNavigation?
     private var acceptingMessages = false
     private let timeoutHolder = ReadyTimeoutHolder()
+    private var isPausingMedia = false
     private var loadID = 0
     private var renewal: (from: Int, toLoad: Int)?
     private(set) var phase: Phase = .idle {
@@ -62,6 +63,13 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     func open() {
         guard let url = URL(string: "https://" + site.rawValue + "/") else { return }
         load(url)
+    }
+
+    func openIfNeeded() {
+        switch phase {
+        case .idle, .failed: open()
+        case .loading, .interactive, .ready: break
+        }
     }
 
     func beginSignIn() {
@@ -114,13 +122,28 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         throw PageChannel.Failure.reloaded
     }
 
-    func stopMedia() {
+    func stopMedia(discardPendingPlay: Bool = false) {
         if phase == .loading {
             loadID += 1
             view.stopLoading()
             invalidate(.idle)
+        } else if discardPendingPlay {
+            // Canceling the Swift request cannot cancel an already-dispatched page command.
+            open()
         }
-        view.pauseAllMediaPlayback(completionHandler: nil)
+        guard !isPausingMedia else { return }
+        isPausingMedia = true
+        view.pauseAllMediaPlayback { [weak self] in
+            Task { @MainActor [weak self] in self?.isPausingMedia = false }
+        }
+    }
+
+    func waitForMediaPause() async throws {
+        for _ in 0..<50 {
+            if !isPausingMedia { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if isPausingMedia { throw PageChannel.Failure.timeout }
     }
 
     func request(_ method: String, args: [String: Any] = [:]) async throws -> Any {
