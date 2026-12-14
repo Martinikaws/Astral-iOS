@@ -28,7 +28,7 @@ struct OnboardingView: View {
                             .foregroundColor(lookStore.tokens.primaryText)
                             .accessibilityAddTraits(.isHeader)
 
-                        ForEach(AccountProvider.allCases, id: \.self) { provider in
+                        ForEach(AccountProvider.selectable, id: \.self) { provider in
                             providerButton(for: provider)
                         }
                     }
@@ -91,10 +91,14 @@ struct OnboardingView: View {
 
     private func providerButton(for provider: AccountProvider) -> some View {
         Button {
-            if provider.signInURL != nil {
-                signInSheetProvider = provider
+            if provider.coreSite != nil {
+                // Creates the core service for this provider and starts its interactive sign-in;
+                // the sheet then hosts that service's own web view.
+                if session.beginSignIn(provider: provider) != nil {
+                    signInSheetProvider = provider
+                }
             } else {
-                session.signIn(provider: provider)
+                session.signInOffline()
             }
         } label: {
             HStack(
@@ -140,8 +144,8 @@ struct OnboardingView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Continue with \(provider.displayName)")
         .accessibilityHint(
-            provider.signInURL != nil
-                ? "Opens a live WebKit sign-in sheet for \(provider.displayName). \(provider.subtitle)"
+            provider.coreSite != nil
+                ? "Opens the \(provider.displayName) sign-in page. \(provider.subtitle)"
                 : "Continues with \(provider.displayName). \(provider.subtitle)"
         )
     }
@@ -154,7 +158,7 @@ struct OnboardingView: View {
                 .padding(.top, 2)
                 .accessibilityHidden(true)
 
-            Text("Spotify and YouTube Music open a live WebKit sign-in sheet. Catalog browsing and playback remain in V1 mock mode until Astral Core wiring is connected.")
+            Text("You sign in on the provider's own page. Astral never sees your password and keeps the session in this app's web storage. Provider playback runs in that page's player, so it may pause when the app is in the background.")
                 .font(.footnote)
                 .foregroundColor(lookStore.tokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)

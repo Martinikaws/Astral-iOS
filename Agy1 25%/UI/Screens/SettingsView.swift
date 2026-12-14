@@ -48,14 +48,14 @@ struct SettingsView: View {
             }
 
             Button(role: .destructive) {
-                playback.isPlaying = false
+                playback.stopAndClear()
                 router.reset()
                 session.signOut()
             } label: {
                 Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
             }
             .accessibilityLabel("Sign Out")
-            .accessibilityHint("Signs out of the mock account and returns to sign-in")
+            .accessibilityHint("Stops playback, clears the saved provider session and returns to sign-in")
             .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
             .listRowSeparatorTint(tokens.hairline)
         } header: {
@@ -217,7 +217,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            Text("Astral for iOS — UI Skeleton (Unbuilt)")
+            Text("Astral for iOS (unbuilt)")
                 .font(.body)
                 .foregroundColor(tokens.primaryText)
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
@@ -229,7 +229,9 @@ struct SettingsView: View {
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
                 .listRowSeparatorTint(tokens.hairline)
 
-            Text("Mock data mode active — live WebKit sign-in preview")
+            Text(session.core == nil
+                ? "Sample data mode (debug preview, no provider connected)"
+                : "Connected through the provider web player. Playback may pause in the background.")
                 .font(.subheadline)
                 .foregroundColor(tokens.secondaryText)
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))

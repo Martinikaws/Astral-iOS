@@ -205,7 +205,13 @@ struct CollectionDetailView: View {
     let accentHex: UInt32
     let artworkURL: URL?
 
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
+
+    @State private var loadedTracks: [TrackItem] = []
+    @State private var isLoading: Bool = false
+    @State private var loadError: String?
+    @State private var reloadNonce: Int = 0
 
     init(
         collectionID: String,
@@ -231,9 +237,26 @@ struct CollectionDetailView: View {
 
     private var tracks: [TrackItem] {
         if isPodcastShow {
-            return MockPodcastCatalog.episodes(forShowID: collectionID)
+            return catalog.isMock ? MockPodcastCatalog.episodes(forShowID: collectionID) : []
         }
-        return MockCatalog.tracks(forCollectionID: collectionID)
+        return loadedTracks
+    }
+
+    private func loadTracks() async {
+        guard !isPodcastShow else { return }
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            let result = try await catalog.tracks(forCollectionID: collectionID)
+            guard !Task.isCancelled else { return }
+            loadedTracks = result
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = catalog.message(for: error)
+        }
     }
 
     var body: some View {
@@ -261,12 +284,16 @@ struct CollectionDetailView: View {
                         )
                     }
 
+                    DetailLoadStatus(isLoading: isLoading, errorMessage: loadError) {
+                        reloadNonce += 1
+                    }
+
                     DetailTrackListSection(
                         headerTitle: isPodcastShow ? "Episodes" : "Tracks",
                         tracks: tracks,
                         emptyMessage: isPodcastShow
-                            ? "No mock episodes are linked to this show yet."
-                            : "No mock tracks are linked to this collection yet."
+                            ? "No episodes are available for this show."
+                            : "No tracks were found in this collection."
                     )
 
                     DetailMockFooter()
@@ -279,6 +306,9 @@ struct CollectionDetailView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .task(id: reloadNonce) {
+            await loadTracks()
+        }
     }
 
     private func badgeLabel(for kind: MediaKind) -> String {
@@ -319,6 +349,7 @@ struct ArtistDetailView: View {
     let accentHex: UInt32
     let artworkURL: URL?
 
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
 
     init(
@@ -335,9 +366,9 @@ struct ArtistDetailView: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
+    // The core has no artist pages yet; this screen is reachable only from mock data.
     private var tracks: [TrackItem] {
-        let matched = MockCatalog.tracks(forArtistName: name)
-        return matched.isEmpty ? MockCatalog.tracks : matched
+        catalog.tracks(forArtistName: name)
     }
 
     var body: some View {
@@ -367,7 +398,7 @@ struct ArtistDetailView: View {
                     DetailTrackListSection(
                         headerTitle: "Popular",
                         tracks: tracks,
-                        emptyMessage: "No mock tracks available for this artist."
+                        emptyMessage: "Artist pages are not available yet."
                     )
 
                     DetailMockFooter()
@@ -390,7 +421,13 @@ struct CategoryDetailView: View {
     let accentHex: UInt32
     let artworkURL: URL?
 
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
+
+    @State private var tracks: [TrackItem] = []
+    @State private var isLoading: Bool = false
+    @State private var loadError: String?
+    @State private var reloadNonce: Int = 0
 
     init(
         categoryID: String,
@@ -406,9 +443,20 @@ struct CategoryDetailView: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
-    private var tracks: [TrackItem] {
-        let matched = MockCatalog.tracks(forCollectionID: categoryID)
-        return matched.isEmpty ? MockCatalog.tracks : matched
+    private func loadTracks() async {
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            let result = try await catalog.tracks(forCategoryTitle: title, categoryID: categoryID)
+            guard !Task.isCancelled else { return }
+            tracks = result
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = catalog.message(for: error)
+        }
     }
 
     var body: some View {
@@ -419,7 +467,7 @@ struct CategoryDetailView: View {
                 LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                     DetailHeroBanner(
                         title: title,
-                        subtitle: "Curated mock picks for \(title)",
+                        subtitle: catalog.isMock ? "Curated sample picks for \(title)" : "Songs matching \(title)",
                         badge: "Category",
                         systemImage: "sparkles",
                         accentHex: accentHex,
@@ -435,10 +483,14 @@ struct CategoryDetailView: View {
                         )
                     }
 
+                    DetailLoadStatus(isLoading: isLoading, errorMessage: loadError) {
+                        reloadNonce += 1
+                    }
+
                     DetailTrackListSection(
                         headerTitle: "Featured Tracks",
                         tracks: tracks,
-                        emptyMessage: "No mock tracks available for this category."
+                        emptyMessage: "No songs found for this category."
                     )
 
                     DetailMockFooter()
@@ -451,6 +503,9 @@ struct CategoryDetailView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .task(id: reloadNonce) {
+            await loadTracks()
+        }
     }
 }
 
@@ -498,7 +553,7 @@ struct SimpleDestinationView: View {
                     DetailTrackListSection(
                         headerTitle: "Tracks",
                         tracks: tracks,
-                        emptyMessage: "Nothing here yet. Tracks will populate once you interact or Core sync is wired."
+                        emptyMessage: "Nothing here yet."
                     )
 
                     DetailMockFooter()
@@ -753,21 +808,84 @@ private struct DetailTrackListSection: View {
 
 @MainActor
 private struct DetailMockFooter: View {
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
+    @ViewBuilder
     var body: some View {
-        HStack(spacing: tokens.spacingSmall) {
-            Image(systemName: "info.circle")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
-                .accessibilityHidden(true)
+        if catalog.isMock {
+            HStack(spacing: tokens.spacingSmall) {
+                Image(systemName: "info.circle")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+                    .accessibilityHidden(true)
 
-            Text("Mock data — placeholder destination pending Core catalog wiring.")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
+                Text("Sample data: preview mode without a signed-in provider.")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .padding(.top, tokens.spacingSmall)
         }
-        .padding(.top, tokens.spacingSmall)
+    }
+}
+
+/// Spinner while a collection loads from the core, or the failure message with a retry button.
+@MainActor
+private struct DetailLoadStatus: View {
+    let isLoading: Bool
+    let errorMessage: String?
+    let retry: () -> Void
+
+    @EnvironmentObject private var lookStore: LookStore
+
+    private var tokens: AstralLookTokens { lookStore.tokens }
+
+    @ViewBuilder
+    var body: some View {
+        if let errorMessage {
+            VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+                Text(errorMessage)
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    retry()
+                } label: {
+                    Text("Try Again")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.onAccent)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .fill(tokens.accent)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Try again")
+                .accessibilityHint("Reloads this list")
+            }
+            .padding(tokens.spacingMedium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .astralCardChrome(tokens: tokens)
+        } else if isLoading {
+            HStack(spacing: tokens.spacingSmall) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(tokens.accent)
+                    .accessibilityHidden(true)
+
+                Text("Loading…")
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Loading")
+        }
     }
 }

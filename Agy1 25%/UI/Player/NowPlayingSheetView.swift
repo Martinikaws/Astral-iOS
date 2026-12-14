@@ -259,6 +259,8 @@ struct NowPlayingSheetView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(!playback.supportsShuffleRepeat)
+            .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.isShuffled ? "Shuffle on" : "Shuffle off")
             .accessibilityHint("Toggles shuffle playback")
             .accessibilityAddTraits(playback.isShuffled ? .isSelected : [])
@@ -328,6 +330,8 @@ struct NowPlayingSheetView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(!playback.supportsShuffleRepeat)
+            .opacity(playback.supportsShuffleRepeat ? 1 : 0.4)
             .accessibilityLabel(playback.repeatMode.accessibilityLabel)
             .accessibilityHint("Cycles repeat mode")
             .accessibilityAddTraits(isRepeatActive ? .isSelected : [])

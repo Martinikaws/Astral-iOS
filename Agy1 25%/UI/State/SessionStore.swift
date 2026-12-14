@@ -48,6 +48,10 @@ final class SessionStore: ObservableObject {
     @Published private(set) var signInState: AstralCoreService.SignInState = .idle
     @Published private(set) var isRestoring: Bool = false
 
+    /// Called synchronously whenever the core service is created or dropped, so the playback and catalog stores
+    /// are rebound before any screen can read them (set once by RootFlowView).
+    var coreDidChange: (@MainActor (AstralCoreService?) -> Void)?
+
     private var signInObservation: AnyCancellable?
     private let defaults: UserDefaults
 
@@ -102,6 +106,15 @@ final class SessionStore: ObservableObject {
         return service
     }
 
+    /// The person chose to stop waiting for the stored session to reconnect.
+    func cancelRestore() {
+        isRestoring = false
+        if authStage != .signedIn {
+            core?.stop()
+            discardCore()
+        }
+    }
+
     /// The sign-in sheet was cancelled before the service reported `.signedIn`.
     func cancelSignIn() {
         guard authStage != .signedIn else { return }
@@ -143,6 +156,7 @@ final class SessionStore: ObservableObject {
         selectedProvider = provider
         core = service
         coreGeneration &+= 1
+        coreDidChange?(service)
         signInState = service.signInState
         signInObservation = service.$signInState.sink { [weak self] state in
             Task { @MainActor [weak self] in
@@ -157,6 +171,7 @@ final class SessionStore: ObservableObject {
         if core != nil {
             core = nil
             coreGeneration &+= 1
+            coreDidChange?(nil)
         }
         signInState = .idle
     }

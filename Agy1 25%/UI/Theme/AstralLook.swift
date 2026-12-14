@@ -178,6 +178,20 @@ struct AstralLookTokens {
 final class LookStore: ObservableObject {
     @Published var activeLook: AstralLookID = .basic
 
+    // TODO (audit M-4): back this with Agy2's AppSettings.look (AppLook raw values CLASSIC / STARRY_NIGHT /
+    // SQUARED) through a mapper in Contracts.swift. Until then the choice is kept under a UI-only key.
+    private static let storageKey = "astral.ui.look"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let raw = defaults.string(forKey: Self.storageKey),
+           let stored = AstralLookID(rawValue: raw),
+           stored.isImplemented {
+            activeLook = stored
+        }
+    }
+
     var tokens: AstralLookTokens {
         switch activeLook {
         case .basic:
@@ -192,6 +206,7 @@ final class LookStore: ObservableObject {
     func selectLook(_ look: AstralLookID) {
         guard look.isImplemented else { return }
         activeLook = look
+        defaults.set(look.rawValue, forKey: Self.storageKey)
     }
 }
 

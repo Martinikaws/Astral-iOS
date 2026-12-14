@@ -110,7 +110,7 @@ enum SleepTimerOption: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct PodcastEpisodeDetails: Identifiable, Hashable {
+struct PodcastEpisodeDetails: Identifiable, Hashable, Sendable {
     let id: String
     let showID: String
     let showName: String

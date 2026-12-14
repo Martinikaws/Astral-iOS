@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct LibraryView: View {
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -16,16 +17,22 @@ struct LibraryView: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
+    // The core cannot read the provider library yet, so live mode has no library entries.
+    // TODO: bind to a library read once Core exposes one.
+    private var libraryEntries: [LibraryEntryItem] {
+        catalog.isMock ? MockCatalog.libraryEntries : []
+    }
+
     private var filteredEntries: [LibraryEntryItem] {
         switch selectedFilter {
         case .all:
-            return MockCatalog.libraryEntries
+            return libraryEntries
         case .playlists:
-            return MockCatalog.libraryEntries.filter { $0.kind == .playlist }
+            return libraryEntries.filter { $0.kind == .playlist }
         case .artists:
-            return MockCatalog.libraryEntries.filter { $0.kind == .artist }
+            return libraryEntries.filter { $0.kind == .artist }
         case .albums:
-            return MockCatalog.libraryEntries.filter { $0.kind == .album }
+            return libraryEntries.filter { $0.kind == .album }
         }
     }
 
@@ -149,7 +156,7 @@ struct LibraryView: View {
 
                 quickLinkRow(
                     title: "Downloads",
-                    subtitle: "Offline playback placeholder",
+                    subtitle: "Offline playback is not available yet",
                     systemImage: "arrow.down.circle.fill",
                     accentColor: Color(hex: 0x2F855A)
                 ) {
@@ -232,7 +239,9 @@ struct LibraryView: View {
                 .accessibilityAddTraits(.isHeader)
 
             if filteredEntries.isEmpty {
-                Text("No mock library items match this filter.")
+                Text(catalog.isMock
+                    ? "No sample library items match this filter."
+                    : "Your provider library is not connected yet. Liked Songs and Recently Played below work for songs you play in Astral.")
                     .font(.subheadline)
                     .foregroundColor(tokens.secondaryText)
                     .padding(tokens.spacingMedium)
@@ -353,17 +362,20 @@ struct LibraryView: View {
         }
     }
 
+    @ViewBuilder
     private var mockDataFooter: some View {
-        HStack(spacing: tokens.spacingSmall) {
-            Image(systemName: "tray.full")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
-                .accessibilityHidden(true)
+        if catalog.isMock {
+            HStack(spacing: tokens.spacingSmall) {
+                Image(systemName: "tray.full")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+                    .accessibilityHidden(true)
 
-            Text("Mock library entries — provider sync arrives in a later milestone.")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
+                Text("Sample library entries: preview mode without a signed-in provider.")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .padding(.top, tokens.spacingSmall)
         }
-        .padding(.top, tokens.spacingSmall)
     }
 }

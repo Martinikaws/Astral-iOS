@@ -2,15 +2,26 @@
 
 import SwiftUI
 
+// Restarts the search task when the text changes or when Try Again is tapped.
+private struct SearchTaskKey: Equatable {
+    let nonce: Int
+    let term: String
+}
+
 @MainActor
 struct SearchView: View {
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var query: String = ""
+    @State private var outcome: CatalogStore.SearchOutcome?
+    @State private var isSearching: Bool = false
+    @State private var searchError: String?
+    @State private var searchNonce: Int = 0
 
     init() {}
 
@@ -54,6 +65,7 @@ struct SearchView: View {
                         .padding(.bottom, tokens.spacingLarge)
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: router.searchScrollToTopToken) { token in
                     guard token != 0 else { return }
                     if reduceMotion {
@@ -69,7 +81,10 @@ struct SearchView: View {
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .searchable(text: $query, prompt: "Songs, artists, albums")
+        .searchable(text: $query, prompt: "Songs, albums, playlists")
+        .task(id: SearchTaskKey(nonce: searchNonce, term: trimmedQuery)) {
+            await runSearch()
+        }
     }
 
     private var browseCategoriesSection: some View {
@@ -140,7 +155,9 @@ struct SearchView: View {
                     .foregroundColor(tokens.secondaryText)
                     .accessibilityHidden(true)
 
-                Text("Mock catalog search — remote provider search arrives with Core wiring.")
+                Text(catalog.isMock
+                    ? "Sample data: preview mode without a signed-in provider."
+                    : "Genres run a song search on your connected music service.")
                     .font(.caption)
                     .foregroundColor(tokens.secondaryText)
             }
@@ -148,12 +165,65 @@ struct SearchView: View {
         }
     }
 
+    private func runSearch() async {
+        let term = trimmedQuery
+        guard !term.isEmpty else {
+            outcome = nil
+            searchError = nil
+            isSearching = false
+            return
+        }
+
+        // Debounce: typing restarts this task, and cancellation also cancels the in-flight core request.
+        do {
+            try await Task.sleep(nanoseconds: 350_000_000)
+        } catch {
+            return
+        }
+
+        isSearching = true
+        searchError = nil
+        defer { isSearching = false }
+        do {
+            let result = try await catalog.search(term)
+            guard !Task.isCancelled else { return }
+            outcome = result
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            outcome = nil
+            searchError = catalog.message(for: error)
+        }
+    }
+
     @ViewBuilder
     private var searchResultsSection: some View {
-        let matchedTracks = MockCatalog.searchTracks(matching: trimmedQuery)
-        let matchedCards = MockCatalog.searchCards(matching: trimmedQuery)
+        let matchedTracks = outcome?.tracks ?? []
+        let matchedCards = outcome?.cards ?? []
 
-        if matchedTracks.isEmpty && matchedCards.isEmpty {
+        if let searchError {
+            searchErrorView(message: searchError)
+        } else if isSearching && outcome == nil {
+            HStack(spacing: tokens.spacingSmall) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(tokens.accent)
+                    .accessibilityHidden(true)
+
+                Text("Searching…")
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Searching")
+        } else if outcome == nil {
+            Color.clear
+                .frame(height: 1)
+                .accessibilityHidden(true)
+        } else if matchedTracks.isEmpty && matchedCards.isEmpty {
             emptyResultsView
         } else {
             if !matchedTracks.isEmpty {
@@ -241,6 +311,50 @@ struct SearchView: View {
         .frame(width: 48, height: 48)
     }
 
+    private func searchErrorView(message: String) -> some View {
+        VStack(spacing: tokens.spacingMedium) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 32, weight: .regular))
+                .foregroundColor(tokens.accent)
+                .accessibilityHidden(true)
+
+            Text("Search Failed")
+                .font(.headline)
+                .astralTitleStyle(tokens: tokens)
+                .foregroundColor(tokens.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(tokens.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                searchNonce += 1
+            } label: {
+                Text("Try Again")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(tokens.onAccent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                            .fill(tokens.accent)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Try search again")
+            .accessibilityHint("Repeats the search")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, tokens.spacingMedium)
+        .astralCardChrome(tokens: tokens)
+    }
+
     private var emptyResultsView: some View {
         VStack(spacing: tokens.spacingMedium) {
             Image(systemName: "magnifyingglass")
@@ -255,7 +369,7 @@ struct SearchView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
 
-            Text("Try searching for another track, artist, album, or playlist in the mock catalog.")
+            Text("Try searching for another song, album, or playlist.")
                 .font(.subheadline)
                 .foregroundColor(tokens.secondaryText)
                 .multilineTextAlignment(.center)

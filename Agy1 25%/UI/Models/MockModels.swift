@@ -3,7 +3,7 @@
 
 import Foundation
 
-enum AccountProvider: String, CaseIterable, Identifiable, Hashable {
+enum AccountProvider: String, CaseIterable, Identifiable, Hashable, Sendable {
     case spotify
     case ytMusic
     case none
@@ -28,7 +28,7 @@ enum AccountProvider: String, CaseIterable, Identifiable, Hashable {
         case .ytMusic:
             return "Sync mixes, uploads, and saved libraries"
         case .none:
-            return "Explore the local mock catalog without signing in"
+            return "Preview the interface with sample data (debug builds only)"
         }
     }
 
@@ -55,7 +55,7 @@ enum AccountProvider: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-struct AccountSummary: Identifiable, Hashable {
+struct AccountSummary: Identifiable, Hashable, Sendable {
     let id: String
     let displayName: String
     let handle: String
@@ -63,7 +63,7 @@ struct AccountSummary: Identifiable, Hashable {
     let planLabel: String
 }
 
-enum MediaKind: String, Hashable {
+enum MediaKind: String, Hashable, Sendable {
     case track
     case album
     case artist
@@ -71,7 +71,7 @@ enum MediaKind: String, Hashable {
     case category
 }
 
-struct TrackItem: Identifiable, Hashable {
+struct TrackItem: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let artistName: String
@@ -106,7 +106,7 @@ struct TrackItem: Identifiable, Hashable {
     }
 }
 
-struct MediaCardItem: Identifiable, Hashable {
+struct MediaCardItem: Identifiable, Hashable, Sendable {
     let id: String
     let kind: MediaKind
     let title: String
@@ -134,7 +134,7 @@ struct MediaCardItem: Identifiable, Hashable {
     }
 }
 
-enum HomeFilter: String, CaseIterable, Identifiable {
+enum HomeFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case music
     case podcasts
@@ -153,20 +153,20 @@ enum HomeFilter: String, CaseIterable, Identifiable {
     }
 }
 
-struct HomeShelf: Identifiable, Hashable {
+struct HomeShelf: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let items: [MediaCardItem]
 }
 
-struct BrowseCategoryItem: Identifiable, Hashable {
+struct BrowseCategoryItem: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let accentHex: UInt32
     let systemImage: String
 }
 
-enum LibraryFilter: String, CaseIterable, Identifiable {
+enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case playlists
     case artists
@@ -188,7 +188,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     }
 }
 
-struct LibraryEntryItem: Identifiable, Hashable {
+struct LibraryEntryItem: Identifiable, Hashable, Sendable {
     let id: String
     let kind: MediaKind
     let title: String
@@ -216,7 +216,7 @@ struct LibraryEntryItem: Identifiable, Hashable {
     }
 }
 
-enum RepeatMode: String, CaseIterable, Hashable {
+enum RepeatMode: String, CaseIterable, Hashable, Sendable {
     case off
     case context
     case track

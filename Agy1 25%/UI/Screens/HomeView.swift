@@ -6,6 +6,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -30,13 +31,14 @@ struct HomeView: View {
     private var visibleShelves: [HomeShelf] {
         switch selectedFilter {
         case .all:
-            return MockCatalog.homeShelves
+            return catalog.shelves
         case .music:
-            return MockCatalog.homeShelves.filter { shelf in
+            return catalog.shelves.filter { shelf in
                 shelf.items.contains { $0.kind != .category }
             }
         case .podcasts:
-            return MockPodcastCatalog.podcastShelves
+            // The core has no podcast catalog yet; podcast shelves exist only in mock mode.
+            return catalog.isMock ? MockPodcastCatalog.podcastShelves : []
         }
     }
 
@@ -55,24 +57,30 @@ struct HomeView: View {
                         LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                             filterChipsRow
 
-                            if selectedFilter != .podcasts {
+                            if selectedFilter != .podcasts, !catalog.shortcuts.isEmpty {
                                 shortcutsGrid
                             }
 
                             if visibleShelves.isEmpty {
-                                podcastsPlaceholderCard
+                                emptyShelvesCard
                             } else {
                                 ForEach(visibleShelves, id: \.id) { shelf in
                                     shelfSection(shelf)
                                 }
                             }
 
-                            mockDataFooter
+                            statusFooter
                         }
                         .padding(.horizontal, tokens.spacingMedium)
                         .padding(.top, tokens.spacingSmall)
                         .padding(.bottom, tokens.spacingLarge)
                     }
+                }
+                .task {
+                    await catalog.loadHome()
+                }
+                .refreshable {
+                    await catalog.loadHome(force: true)
                 }
                 .onChange(of: router.homeScrollToTopToken) { token in
                     guard token != 0 else { return }
@@ -86,7 +94,7 @@ struct HomeView: View {
                 }
             }
         }
-        .navigationTitle(MockCatalog.greeting)
+        .navigationTitle(catalog.greeting)
         .navigationBarTitleDisplayMode(.large)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
@@ -147,7 +155,7 @@ struct HomeView: View {
 
     private var shortcutsGrid: some View {
         LazyVGrid(columns: shortcutColumns, spacing: tokens.spacingSmall) {
-            ForEach(MockCatalog.homeShortcuts, id: \.id) { card in
+            ForEach(catalog.shortcuts, id: \.id) { card in
                 Button {
                     router.handleRoute(for: card)
                 } label: {
@@ -242,29 +250,56 @@ struct HomeView: View {
         .frame(width: size, height: size)
     }
 
-    private var podcastsPlaceholderCard: some View {
-        VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+    private var emptyShelvesCard: some View {
+        let isPodcasts = selectedFilter == .podcasts
+        let title: String
+        let message: String
+        let icon: String
+        if catalog.isLoadingHome {
+            title = "Loading…"
+            message = "Fetching shelves from your music service."
+            icon = "arrow.triangle.2.circlepath"
+        } else if let error = catalog.homeError {
+            title = "Home Could Not Load"
+            message = error
+            icon = "exclamationmark.triangle.fill"
+        } else if isPodcasts {
+            title = "Podcasts Are Not Available Yet"
+            message = "The music core does not provide podcasts yet. Switch back to All or Music."
+            icon = "mic.fill"
+        } else {
+            title = "Nothing to Show Yet"
+            message = "Use Search to find songs, albums, and playlists."
+            icon = "sparkles"
+        }
+
+        return VStack(alignment: .leading, spacing: tokens.spacingSmall) {
             HStack(spacing: tokens.spacingSmall) {
-                Image(systemName: "mic.fill")
+                Image(systemName: icon)
                     .font(.headline)
                     .foregroundColor(tokens.accent)
                     .accessibilityHidden(true)
 
-                Text("Podcasts Coming Later")
+                Text(title)
                     .font(.headline)
                     .astralTitleStyle(tokens: tokens)
                     .foregroundColor(tokens.primaryText)
                     .accessibilityAddTraits(.isHeader)
             }
 
-            Text("Podcast shelves will arrive once Core catalog protocols are wired. Switch back to All or Music to browse mock music shelves.")
+            Text(message)
                 .font(.subheadline)
                 .foregroundColor(tokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
-                selectedFilter = .all
+                if catalog.homeError != nil {
+                    Task { await catalog.loadHome(force: true) }
+                } else {
+                    selectedFilter = .all
+                }
             } label: {
-                Text("Show All Shelves")
+                Text(catalog.homeError != nil ? "Try Again" : "Show All Shelves")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(tokens.onAccent)
                     .padding(.horizontal, 14)
@@ -278,46 +313,58 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
-            .accessibilityLabel("Show All Shelves")
-            .accessibilityHint("Resets the home filter to All")
+            .accessibilityLabel(catalog.homeError != nil ? "Try again" : "Show All Shelves")
+            .accessibilityHint(catalog.homeError != nil ? "Reloads Home" : "Resets the home filter to All")
         }
         .padding(tokens.spacingMedium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .astralCardChrome(tokens: tokens)
     }
 
-    private var mockDataFooter: some View {
-        HStack(spacing: tokens.spacingSmall) {
-            Image(systemName: "sparkles")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
-                .accessibilityHidden(true)
+    @ViewBuilder
+    private var statusFooter: some View {
+        if catalog.isMock {
+            HStack(spacing: tokens.spacingSmall) {
+                Image(systemName: "sparkles")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+                    .accessibilityHidden(true)
 
-            Text("Mock data — UI skeleton preview before Astral Core wiring.")
-                .font(.caption)
-                .foregroundColor(tokens.secondaryText)
+                Text("Sample data: preview mode without a signed-in provider.")
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .padding(.top, tokens.spacingSmall)
+        } else if catalog.isLoadingHome && !catalog.shelves.isEmpty {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(tokens.accent)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("Refreshing Home")
         }
-        .padding(.top, tokens.spacingSmall)
     }
 
     private func handleShelfCardTap(_ card: MediaCardItem) {
-        if card.id.hasPrefix("astral:episode:"),
-           let details = MockPodcastCatalog.episode(forTrackID: card.id) {
-            let showQueue = MockPodcastCatalog.episodes(forShowID: details.showID)
-            playback.play(details.track, queue: showQueue)
-            return
-        }
-
-        if card.kind == .track {
-            let matchedTrack = MockCatalog.tracks.first { track in
-                track.id == card.id || track.title.localizedCaseInsensitiveCompare(card.title) == .orderedSame
-            } ?? MockCatalog.tracks.first
-
-            if let track = matchedTrack {
-                playback.play(track, queue: MockCatalog.tracks)
+        // Podcast and single-track shelf cards exist only in mock mode; live shelves hold albums and playlists.
+        if catalog.isMock {
+            if card.id.hasPrefix("astral:episode:"),
+               let details = MockPodcastCatalog.episode(forTrackID: card.id) {
+                let showQueue = MockPodcastCatalog.episodes(forShowID: details.showID)
+                playback.play(details.track, queue: showQueue)
+                return
             }
-        } else {
-            router.handleRoute(for: card)
+
+            if card.kind == .track {
+                let matchedTrack = MockCatalog.tracks.first { track in
+                    track.id == card.id || track.title.localizedCaseInsensitiveCompare(card.title) == .orderedSame
+                } ?? MockCatalog.tracks.first
+
+                if let track = matchedTrack {
+                    playback.play(track, queue: MockCatalog.tracks)
+                }
+                return
+            }
         }
+        router.handleRoute(for: card)
     }
 }

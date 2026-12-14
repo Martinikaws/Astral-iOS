@@ -6,6 +6,7 @@ import SwiftUI
 struct MainShellView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -33,6 +34,9 @@ struct MainShellView: View {
             } else {
                 standardTabShellView
             }
+        }
+        .overlay(alignment: .top) {
+            PlaybackErrorBanner()
         }
         .onChange(of: lookStore.activeLook) { _ in
             if squaredStage != .collapsed {
@@ -193,22 +197,22 @@ struct MainShellView: View {
         case .likedSongs:
             SimpleDestinationView(
                 title: "Liked Songs",
-                subtitle: "Saved mock tracks",
-                tracks: MockCatalog.tracks.filter { playback.isLiked($0) },
+                subtitle: "Songs you have hearted in Astral",
+                tracks: playback.likedTracks,
                 accentHex: 0x3B5998
             )
         case .downloads:
             SimpleDestinationView(
                 title: "Downloads",
-                subtitle: "Offline mock tracks",
-                tracks: Array(MockCatalog.tracks.prefix(3)),
+                subtitle: catalog.isMock ? "Offline sample tracks" : "Offline playback is not available yet",
+                tracks: catalog.isMock ? Array(MockCatalog.tracks.prefix(3)) : [],
                 accentHex: 0x1F6F54
             )
         case .recentlyPlayed:
             SimpleDestinationView(
                 title: "Recently Played",
-                subtitle: "Recent listening history",
-                tracks: MockCatalog.tracks,
+                subtitle: "Played in this session",
+                tracks: catalog.isMock ? MockCatalog.tracks : playback.recentlyPlayed,
                 accentHex: 0x4A3F6B
             )
         case .settings:

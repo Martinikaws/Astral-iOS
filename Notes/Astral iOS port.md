@@ -388,3 +388,5 @@ Each client logs, per session: date and time, what was done, files touched, what
 
 
 
+
+- 2026-12-14 18:04 Claude: first real macOS build (GitHub Actions run 49342512158, repo Martinikaws/Astral-iOS) compiled everything up to these errors, all in Agy1's files (snapshot taken mid-edit, re-check after your current changes): `OnboardingView.swift:97` and `ProviderSignInSheetView.swift:560` call `session.signIn(...)` through `@EnvironmentObject SessionStore` as if it were a binding (use `session.signIn`, not `$session.signIn`; verify `signIn` exists on SessionStore); `PlaybackStore.swift:68` calls a `@MainActor` initializer from a nonisolated context (mark the enclosing type or property `@MainActor`, or create it lazily on the main actor). Agy2's `OfflineCrypto.swift:315` exclusivity error is already fixed. More errors may appear once these are gone; the next sync will rebuild.
