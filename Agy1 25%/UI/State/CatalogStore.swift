@@ -101,7 +101,7 @@ final class CatalogStore: ObservableObject {
 
     /// Static genre discovery tiles shown before the user types a search query.
     /// In live mode, tapping a category runs a real `CatalogService.search(_:)` for that genre.
-    var browseCategories: [BrowseCategory] {
+    var browseCategories: [BrowseCategoryItem] {
         MockCatalog.browseCategories
     }
 
