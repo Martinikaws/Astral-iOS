@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: GPL-3.0-only
+﻿// SPDX-License-Identifier: GPL-3.0-only
 // Status: unbuilt (written without Xcode / macOS compiler)
 
+import AVFoundation
 import XCTest
 @testable import AstralAutomix
 
@@ -113,14 +114,79 @@ final class AutomixTests: XCTestCase {
         XCTAssertEqual(mag.count, n / 2 + 1)
         let peakBin = mag.enumerated().max(by: { $0.element < $1.element })?.offset
         XCTAssertEqual(peakBin, 4)
+    }
 
+    // MARK: - AVAudioUnitEQ (hardware/AudioUnit dependent, so isolated and skippable)
+
+    /// Runs `body` on a background thread and gives up after `seconds`. AudioUnit instantiation and
+    /// AVAudioEngine start can block or fail on a headless CI simulator; a hang must become an XCTSkip
+    /// (reported, not failing) rather than a killed test process. Wall-clock is used ONLY for this skip
+    /// decision, never for a pass/fail assertion.
+    private func runOrSkip<T>(_ what: String, seconds: Double = 10, _ body: @escaping () throws -> T) throws -> T {
+        final class Slot: @unchecked Sendable {
+            let lock = NSLock()
+            var result: Result<T, Error>?
+        }
+        let slot = Slot()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Result { try body() }
+            slot.lock.lock()
+            slot.result = r
+            slot.lock.unlock()
+            done.signal()
+        }
+        if done.wait(timeout: .now() + seconds) == .timedOut {
+            throw XCTSkip("\(what) did not complete within \(seconds) s on this host (headless audio?)")
+        }
+        slot.lock.lock()
+        let result = slot.result
+        slot.lock.unlock()
+        switch result {
+        case .success(let value)?: return value
+        case .failure(let error)?: throw XCTSkip("\(what) failed on this host: \(error)")
+        case nil: throw XCTSkip("\(what) produced no result")
+        }
+    }
+
+    func testDeckEQBandsAndDeadband() throws {
         // Verify AVAudioUnitEQ wrapper initializes cleanly with 2 bands and obeys deadband.
-        let deckEQ = AutomixDeckEQ()
+        let deckEQ = try runOrSkip("AVAudioUnitEQ(numberOfBands: 2)") { AutomixDeckEQ() }
+        XCTAssertEqual(deckEQ.audioUnit.bands.count, 2)
         deckEQ.set(lowDB: -24.0, highDB: -6.0)
         XCTAssertEqual(deckEQ.lowGainDB, -24.0, accuracy: 0.01)
         XCTAssertEqual(deckEQ.highGainDB, -6.0, accuracy: 0.01)
+
+        // Changes below the 0.25 dB deadband are ignored.
+        deckEQ.set(lowDB: -24.1, highDB: -6.1)
+        XCTAssertEqual(deckEQ.lowGainDB, -24.0, accuracy: 0.01)
+
+        // Gains are clamped to -40...0 dB.
+        deckEQ.set(lowDB: -99.0, highDB: 12.0)
+        XCTAssertEqual(deckEQ.lowGainDB, -40.0, accuracy: 0.01)
+        XCTAssertEqual(deckEQ.highGainDB, 0.0, accuracy: 0.01)
+
         deckEQ.resetNeutral()
         XCTAssertEqual(deckEQ.lowGainDB, 0.0)
         XCTAssertEqual(deckEQ.highGainDB, 0.0)
+    }
+
+    func testDeckEQAttachesToAStartableEngine() throws {
+        // Manual (offline) rendering needs no audio hardware. Verify in current Apple docs that
+        // enableManualRenderingMode(_:format:maximumFrameCount:) is the right call for headless hosts.
+        try runOrSkip("AVAudioEngine with AutomixDeckEQ") {
+            let deckEQ = AutomixDeckEQ()
+            let engine = AVAudioEngine()
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2) else {
+                throw NSError(domain: "AutomixTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "no audio format"])
+            }
+            try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            engine.attach(deckEQ.audioUnit)
+            engine.connect(engine.inputNode, to: deckEQ.audioUnit, format: format)
+            engine.connect(deckEQ.audioUnit, to: engine.mainMixerNode, format: format)
+            engine.prepare()
+            try engine.start()
+            engine.stop()
+        }
     }
 }

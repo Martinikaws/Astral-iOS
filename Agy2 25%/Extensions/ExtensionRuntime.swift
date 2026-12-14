@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+﻿// SPDX-License-Identifier: GPL-3.0-only
 // Status: unbuilt (written without Xcode / macOS compiler)
 // Ported from Astral Android: base/extensions/ExtensionRuntime.kt and prelude.js.
 // Verified against Apple JavaScriptCore documentation:
@@ -11,8 +11,9 @@
 //       1. Cooperative wall-clock deadline + per-call HTTP/log/storage budgets checked on every
 //          host bridge invocation (throwing a JS Error back into JSContext).
 //       2. String/RegExp/JSON size guards and removal of `eval` / `Function` constructor in prelude.
-//       3. Isolated JSVirtualMachine + dedicated worker queue with wall-clock timeout race so
-//          callers never deadlock even if an untrusted script stalls.
+//       3. Isolated JSVirtualMachine + dedicated serial worker queue. Callers wait on a wall-clock
+//          backstop (measured from the start of execution); a block that overruns it poisons the
+//          runtime (all later calls fail fast) because the stuck JS thread cannot be preempted.
 //     TODO: if untrusted third-party scripts require hard CPU preemption on iOS, run them inside
 //           a disposable hidden WKWebView WebContent process rather than in-process JSContext.
 
@@ -22,19 +23,33 @@ import JavaScriptCore
 
 // MARK: - Active Call Budget State
 
+/// Monotonic nanosecond clock used for cooperative deadlines. Injectable so tests can drive the
+/// deadline deterministically instead of depending on wall-clock timing.
+public typealias ExtensionClock = @Sendable () -> UInt64
+
+/// Only touched from the runtime's serial queue (one tracker per call), so no locking is needed.
 private final class ActiveBudgetTracker {
     let budget: ExtensionExecutionBudget
-    let deadline: Date
+    private let clock: ExtensionClock
+    private let deadlineNanos: UInt64
     var httpCalls: Int = 0
     var logLines: Int = 0
 
-    init(budget: ExtensionExecutionBudget) {
+    init(budget: ExtensionExecutionBudget, clock: @escaping ExtensionClock) {
         self.budget = budget
-        self.deadline = Date().addingTimeInterval(Double(budget.timeoutMs) / 1_000.0)
+        self.clock = clock
+        // Monotonic (not Date): immune to wall-clock jumps (NTP, manual change, DST).
+        self.deadlineNanos = clock() &+ UInt64(budget.timeoutMs) &* 1_000_000
+    }
+
+    func remainingMs() -> Int64 {
+        let now = clock()
+        guard now < deadlineNanos else { return 0 }
+        return Int64((deadlineNanos - now) / 1_000_000)
     }
 
     func checkDeadline() throws {
-        if Date() > deadline {
+        if clock() > deadlineNanos {
             throw ExtensionRuntimeError.budgetExceeded("Execution exceeded \(budget.timeoutMs) ms budget")
         }
     }
@@ -297,8 +312,8 @@ private final class ExtensionHostJSBridge: NSObject, ExtensionHostJSBridgeExport
             let requested = Int64(arg) ?? 0
             let cap = activeTracker?.budget.maxSingleSleepMs ?? 2_000
             let remainingMs: Int64
-            if let deadline = activeTracker?.deadline {
-                remainingMs = max(0, Int64(deadline.timeIntervalSinceNow * 1_000.0))
+            if let tracker = activeTracker {
+                remainingMs = tracker.remainingMs()
             } else {
                 remainingMs = cap
             }
@@ -346,6 +361,49 @@ private final class ExtensionHostJSBridge: NSObject, ExtensionHostJSBridgeExport
     }
 }
 
+// MARK: - Cross-thread call hand-off
+
+/// Result hand-off between the caller thread and the runtime queue. The result is lock-protected and a caller
+/// that gave up (`abandon`) can never observe, or race with, a late write from the still-running block.
+private final class CallRendezvous<Value>: @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var result: Result<Value, Error>?
+    private var abandoned = false
+    private var didStart = false
+
+    /// Idempotent: signals `started` exactly once.
+    func markStarted() {
+        lock.lock()
+        let first = !didStart
+        didStart = true
+        lock.unlock()
+        if first { started.signal() }
+    }
+
+    func publish(_ value: Result<Value, Error>) {
+        lock.lock()
+        if !abandoned { result = value }
+        lock.unlock()
+        markStarted()
+        finished.signal()
+    }
+
+    func abandon() {
+        lock.lock()
+        abandoned = true
+        result = nil
+        lock.unlock()
+    }
+
+    func take() -> Result<Value, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return result
+    }
+}
+
 // MARK: - JavaScriptCore Extension Runtime
 
 /// Runs a single Astral JavaScript extension inside an isolated `JSVirtualMachine` + `JSContext`
@@ -356,17 +414,28 @@ public final class ExtensionRuntime: @unchecked Sendable {
 
     private let host: any ExtensionHost
     private let queue: DispatchQueue
+    /// Guards `isClosed` / `poisonReason` (the only state touched from more than one thread).
     private let stateLock = NSLock()
+    /// Serializes callers so at most one block is ever queued/in flight.
+    private let callLock = NSLock()
+    private let clock: ExtensionClock
+    private let queueKey = DispatchSpecificKey<Bool>()
+    /// Extra real time allowed beyond a budget before the caller gives up on a block that never reached a
+    /// cooperative deadline check (e.g. blocked host callback or runaway JS loop).
+    private static let backstopGraceMs = 250
+    private var poisonReason: String?
+    private var isClosed = false
+    // The three below are only read/written on `queue`.
     private var virtualMachine: JSVirtualMachine?
     private var context: JSContext?
     private var bridge: ExtensionHostJSBridge?
-    private var isClosed = false
 
     public init(
         manifest: ExtensionManifest,
         sourceCode: String,
         grantedActions: Set<ExtensionAction>? = nil,
-        host: any ExtensionHost
+        host: any ExtensionHost,
+        clock: @escaping ExtensionClock = { DispatchTime.now().uptimeNanoseconds }
     ) throws {
         let problems = manifest.problems()
         guard problems.isEmpty else {
@@ -375,7 +444,9 @@ public final class ExtensionRuntime: @unchecked Sendable {
         self.manifest = manifest
         self.grantedActions = grantedActions ?? manifest.declaredActions
         self.host = host
+        self.clock = clock
         self.queue = DispatchQueue(label: "app.astral.extension.\(manifest.id)", qos: .utility)
+        self.queue.setSpecific(key: queueKey, value: true)
 
         try loadScript(sourceCode)
     }
@@ -458,21 +529,33 @@ public final class ExtensionRuntime: @unchecked Sendable {
 
     // MARK: - Private Setup & Execution
 
+    /// Marks the runtime unusable after a hook/load overran its wall-clock backstop. Runaway JS cannot be
+    /// preempted with public JavaScriptCore API, so the context may still be executing on `queue`;
+    /// refusing every later call guarantees nobody ever queues behind (and waits on) a stuck block.
+    private func poison(_ reason: String) {
+        stateLock.lock()
+        if poisonReason == nil { poisonReason = reason }
+        stateLock.unlock()
+        close()
+    }
+
     private func loadScript(_ sourceCode: String) throws {
         let loadBudget = ExtensionExecutionBudget(timeoutMs: ExtensionHookBudgets.loadMs)
-        var setupError: Error?
-        let done = DispatchSemaphore(value: 0)
+        let call = CallRendezvous<Void>()
+        let clock = self.clock
 
         queue.async {
-            defer { done.signal() }
+            // JSVirtualMachine, JSContext, the bridge and every JSValue are created, used and released
+            // only on this serial queue; capturedException is only touched by the handler on this same
+            // thread while evaluateScript runs.
             let maybeVM: JSVirtualMachine? = JSVirtualMachine()
             guard let vm = maybeVM else {
-                setupError = ExtensionRuntimeError.contextCreationFailed
+                call.publish(.failure(ExtensionRuntimeError.contextCreationFailed))
                 return
             }
             let maybeCtx: JSContext? = JSContext(virtualMachine: vm)
             guard let ctx = maybeCtx else {
-                setupError = ExtensionRuntimeError.contextCreationFailed
+                call.publish(.failure(ExtensionRuntimeError.contextCreationFailed))
                 return
             }
             ctx.name = self.manifest.id
@@ -482,9 +565,11 @@ public final class ExtensionRuntime: @unchecked Sendable {
                 grantedActions: self.grantedActions,
                 host: self.host
             )
-            let tracker = ActiveBudgetTracker(budget: loadBudget)
+            // The load budget starts here, when script execution starts: VM/context creation and
+            // queue scheduling latency (which balloon on a loaded CI machine) are not script time.
+            let tracker = ActiveBudgetTracker(budget: loadBudget, clock: clock)
             jsBridge.activeTracker = tracker
-            defer { jsBridge.activeTracker = nil }
+            call.markStarted()
 
             var capturedException: String?
             ctx.exceptionHandler = { _, value in
@@ -494,13 +579,15 @@ public final class ExtensionRuntime: @unchecked Sendable {
             ctx.setObject(jsBridge, forKeyedSubscript: "__host" as NSString)
             _ = ctx.evaluateScript(Self.preludeJS, withSourceURL: URL(string: "astral://prelude.js"))
             if let err = capturedException {
-                setupError = ExtensionRuntimeError.scriptException("prelude: \(err)")
+                jsBridge.activeTracker = nil
+                call.publish(.failure(ExtensionRuntimeError.scriptException("prelude: \(err)")))
                 return
             }
 
             _ = ctx.evaluateScript(sourceCode, withSourceURL: URL(string: "astral://\(self.manifest.id)/\(self.manifest.main)"))
+            jsBridge.activeTracker = nil
             if let err = capturedException {
-                setupError = ExtensionRuntimeError.scriptException(err)
+                call.publish(.failure(ExtensionRuntimeError.scriptException(err)))
                 return
             }
 
@@ -508,16 +595,21 @@ public final class ExtensionRuntime: @unchecked Sendable {
             self.virtualMachine = vm
             self.context = ctx
             self.bridge = jsBridge
+            call.publish(.success(()))
         }
 
-        let waitResult = done.wait(timeout: .now() + .milliseconds(Int(loadBudget.timeoutMs)))
+        // Backstop only: wait for the block to START without a deadline (the queue is fresh, so this is
+        // just thread-start latency), then give the script its budget (+ grace) measured from its start.
+        call.started.wait()
+        let waitResult = call.finished.wait(timeout: .now() + .milliseconds(Int(loadBudget.timeoutMs) + Self.backstopGraceMs))
         if waitResult == .timedOut {
-            close()
+            call.abandon()
+            poison("load timed out")
             throw ExtensionRuntimeError.budgetExceeded("Extension load exceeded \(loadBudget.timeoutMs) ms")
         }
-        if let setupError {
+        if case .failure(let error)? = call.take() {
             close()
-            throw setupError
+            throw error
         }
     }
 
@@ -525,46 +617,67 @@ public final class ExtensionRuntime: @unchecked Sendable {
         budget: ExtensionExecutionBudget,
         block: @escaping (JSContext) throws -> String?
     ) throws -> String? {
+        // A host callback running on `queue` that re-enters the runtime would wait on its own serial queue.
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            throw ExtensionRuntimeError.hostError("re-entrant extension call from a host callback")
+        }
+
+        // One in-flight call at a time; keeps ordering explicit and means nobody queues behind a block
+        // that is still running (a timed-out block poisons the runtime before the next caller gets here).
+        callLock.lock()
+        defer { callLock.unlock() }
+
         stateLock.lock()
         let closedNow = isClosed
+        let poisoned = poisonReason
         stateLock.unlock()
+        if let poisoned {
+            throw ExtensionRuntimeError.budgetExceeded("Extension disabled: \(poisoned)")
+        }
         if closedNow {
             throw ExtensionRuntimeError.closed
         }
 
-        var outcome: Result<String?, Error>?
-        let done = DispatchSemaphore(value: 0)
+        let call = CallRendezvous<String?>()
+        let clock = self.clock
 
         queue.async {
-            defer { done.signal() }
             guard let ctx = self.context, let jsBridge = self.bridge else {
-                outcome = .failure(ExtensionRuntimeError.closed)
+                call.markStarted()
+                call.publish(.failure(ExtensionRuntimeError.closed))
                 return
             }
-            let tracker = ActiveBudgetTracker(budget: budget)
+            let tracker = ActiveBudgetTracker(budget: budget, clock: clock)
             jsBridge.activeTracker = tracker
             ctx.exception = nil
+            call.markStarted()
             defer { jsBridge.activeTracker = nil }
 
             do {
                 let value = try block(ctx)
                 try tracker.checkDeadline()
-                outcome = .success(value)
+                call.publish(.success(value))
             } catch {
-                outcome = .failure(error)
+                call.publish(.failure(error))
             }
         }
 
-        let waitResult = done.wait(timeout: .now() + .milliseconds(Int(budget.timeoutMs) + 50))
+        // The block is only ever queued behind the (short) close/load blocks, never behind stuck JS
+        // (see `poison`), so waiting for its start needs no deadline. The wall-clock backstop then runs
+        // from the start of execution, so scheduling delay under CPU load cannot consume the budget.
+        call.started.wait()
+        let waitResult = call.finished.wait(timeout: .now() + .milliseconds(Int(budget.timeoutMs) + Self.backstopGraceMs))
         if waitResult == .timedOut {
+            call.abandon()
+            poison("hook exceeded \(budget.timeoutMs) ms and could not be interrupted")
             throw ExtensionRuntimeError.budgetExceeded("Hook timed out after \(budget.timeoutMs) ms")
         }
-        switch outcome {
-        case .success(let value):
+        switch call.take() {
+        case .success(let value)?:
             return value
-        case .failure(let error):
+        case .failure(let error)?:
             throw error
-        case .none:
+        case nil:
             throw ExtensionRuntimeError.closed
         }
     }

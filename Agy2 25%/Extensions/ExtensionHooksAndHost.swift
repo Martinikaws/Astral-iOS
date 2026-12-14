@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+﻿// SPDX-License-Identifier: GPL-3.0-only
 // Status: unbuilt (written without Xcode / macOS compiler)
 // Ported from Astral Android: base/extensions/Hooks.kt and Host.kt.
 // Pure Swift (Foundation only, iOS 15+ / iOS 16+ / macOS 12+ compatible).
@@ -425,14 +425,67 @@ public final class DefaultExtensionHost: ExtensionHost, @unchecked Sendable {
     private let lock = NSLock()
     private var storages: [String: InMemoryExtensionStorage] = [:]
     private var settingsMap: [String: [String: String]] = [:]
-    public var logs: [(extensionId: String, message: String)] = []
-    public var notifications: [(extensionId: String, text: String)] = []
-    public var httpHandler: (@Sendable (String, ExtensionHTTPRequest) throws -> ExtensionHTTPResponse)?
-    public var nowPlayingProvider: (@Sendable () -> String?)?
-    public var localeProvider: @Sendable () -> String
+    // All mutable state is guarded by `lock`: the JS runtime calls into the host from its worker queue while
+    // tests/app code read or replace these from other threads.
+    private var _logs: [(extensionId: String, message: String)] = []
+    private var _notifications: [(extensionId: String, text: String)] = []
+    private var _httpHandler: (@Sendable (String, ExtensionHTTPRequest) throws -> ExtensionHTTPResponse)?
+    private var _nowPlayingProvider: (@Sendable () -> String?)?
+    private var _localeProvider: @Sendable () -> String
+
+    public var logs: [(extensionId: String, message: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _logs
+    }
+
+    public var notifications: [(extensionId: String, text: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _notifications
+    }
+
+    public var httpHandler: (@Sendable (String, ExtensionHTTPRequest) throws -> ExtensionHTTPResponse)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _httpHandler
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _httpHandler = newValue
+        }
+    }
+
+    public var nowPlayingProvider: (@Sendable () -> String?)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _nowPlayingProvider
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _nowPlayingProvider = newValue
+        }
+    }
+
+    public var localeProvider: @Sendable () -> String {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _localeProvider
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _localeProvider = newValue
+        }
+    }
 
     public init(locale: String = "en-US") {
-        self.localeProvider = { locale }
+        self._localeProvider = { locale }
     }
 
     public func setSetting(_ jsonValue: String, forKey key: String, extensionId: String) {
@@ -442,8 +495,9 @@ public final class DefaultExtensionHost: ExtensionHost, @unchecked Sendable {
     }
 
     public func http(extensionId: String, request: ExtensionHTTPRequest) throws -> ExtensionHTTPResponse {
-        if let httpHandler {
-            return try httpHandler(extensionId, request)
+        // Copy the handler out under the lock and invoke it outside, so a blocking handler never holds the lock.
+        if let handler = httpHandler {
+            return try handler(extensionId, request)
         }
         throw ExtensionRuntimeError.hostError("No HTTP transport configured")
     }
@@ -451,7 +505,7 @@ public final class DefaultExtensionHost: ExtensionHost, @unchecked Sendable {
     public func log(extensionId: String, message: String) {
         lock.lock()
         defer { lock.unlock() }
-        logs.append((extensionId, message))
+        _logs.append((extensionId, message))
     }
 
     public func storage(extensionId: String) -> any ExtensionStorage {
@@ -484,7 +538,7 @@ public final class DefaultExtensionHost: ExtensionHost, @unchecked Sendable {
     public func notify(extensionId: String, text: String) {
         lock.lock()
         defer { lock.unlock() }
-        notifications.append((extensionId, text))
+        _notifications.append((extensionId, text))
     }
 
     public func refresh(extensionId: String, surface: String) {}
