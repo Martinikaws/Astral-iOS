@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 // Restarts the search task when the text changes or when Try Again is tapped.
@@ -49,7 +50,7 @@ struct SearchView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         Color.clear
-                            .frame(height: 0)
+                            .frame(height: 1)
                             .accessibilityHidden(true)
                             .id("top")
 
@@ -85,6 +86,14 @@ struct SearchView: View {
         .task(id: SearchTaskKey(nonce: searchNonce, term: trimmedQuery)) {
             await runSearch()
         }
+        .onChange(of: catalog.attachGeneration) { _ in
+            outcome = nil
+            searchError = nil
+            isSearching = false
+            if !trimmedQuery.isEmpty {
+                searchNonce &+= 1
+            }
+        }
     }
 
     private var browseCategoriesSection: some View {
@@ -96,7 +105,7 @@ struct SearchView: View {
                 .accessibilityAddTraits(.isHeader)
 
             LazyVGrid(columns: categoryColumns, spacing: tokens.spacingSmall) {
-                ForEach(MockCatalog.browseCategories, id: \.id) { category in
+                ForEach(catalog.browseCategories, id: \.id) { category in
                     Button {
                         router.push(
                             .category(
@@ -235,8 +244,8 @@ struct SearchView: View {
                         .accessibilityAddTraits(.isHeader)
 
                     LazyVStack(spacing: tokens.spacingSmall) {
-                        ForEach(matchedTracks, id: \.id) { track in
-                            TrackRowView(track: track, queueContext: matchedTracks)
+                        ForEach(Array(matchedTracks.enumerated()), id: \.offset) { index, track in
+                            TrackRowView(track: track, queueContext: matchedTracks, queueIndex: index)
                         }
                     }
                 }

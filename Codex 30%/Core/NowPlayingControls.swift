@@ -26,6 +26,7 @@ final class NowPlayingControls {
             }
         }
         func add(_ command: MPRemoteCommand, _ action: Action) {
+            command.isEnabled = true
             let token = command.addTarget { _ in
                 dispatch(action)
                 return .success
@@ -35,8 +36,11 @@ final class NowPlayingControls {
         add(commands.playCommand, .play)
         add(commands.pauseCommand, .pause)
         add(commands.togglePlayPauseCommand, .toggle)
+        commands.nextTrackCommand.isEnabled = canGoNext
         if canGoNext { add(commands.nextTrackCommand, .next) }
+        commands.previousTrackCommand.isEnabled = canGoBack
         if canGoBack { add(commands.previousTrackCommand, .previous) }
+        commands.changePlaybackPositionCommand.isEnabled = canSeek
         if canSeek {
             let command = commands.changePlaybackPositionCommand
             let token = command.addTarget { event in
@@ -66,6 +70,13 @@ final class NowPlayingControls {
     func clear() {
         guard !targets.isEmpty else { return }
         removeTargets()
+        let commands = MPRemoteCommandCenter.shared()
+        commands.playCommand.isEnabled = false
+        commands.pauseCommand.isEnabled = false
+        commands.togglePlayPauseCommand.isEnabled = false
+        commands.nextTrackCommand.isEnabled = false
+        commands.previousTrackCommand.isEnabled = false
+        commands.changePlaybackPositionCommand.isEnabled = false
         center.nowPlayingInfo = nil
     }
 
@@ -87,7 +98,10 @@ private final class RemoteCommandTargets {
     }
 
     func clear() {
-        for (command, token) in registrations { command.removeTarget(token) }
+        for (command, token) in registrations {
+            command.removeTarget(token)
+            command.isEnabled = false
+        }
         registrations.removeAll()
     }
 

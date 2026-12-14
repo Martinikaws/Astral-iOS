@@ -1,19 +1,22 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
 struct TrackRowView: View {
     let track: TrackItem
     let queueContext: [TrackItem]
+    let queueIndex: Int?
 
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(track: TrackItem, queueContext: [TrackItem]) {
+    init(track: TrackItem, queueContext: [TrackItem], queueIndex: Int? = nil) {
         self.track = track
         self.queueContext = queueContext
+        self.queueIndex = queueIndex
     }
 
     private var tokens: AstralLookTokens { lookStore.tokens }
@@ -29,7 +32,7 @@ struct TrackRowView: View {
 
         HStack(spacing: tokens.spacingMedium) {
             Button {
-                playback.play(track, queue: queueContext)
+                playback.play(track, queue: queueContext, startingAt: queueIndex)
             } label: {
                 HStack(spacing: tokens.spacingMedium) {
                     AstralArtworkView(
@@ -352,6 +355,11 @@ struct ArtistDetailView: View {
     @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
 
+    @State private var tracks: [TrackItem] = []
+    @State private var isLoading: Bool = false
+    @State private var loadError: String?
+    @State private var reloadNonce: Int = 0
+
     init(
         artistID: String,
         name: String,
@@ -366,9 +374,20 @@ struct ArtistDetailView: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
-    // The core has no artist pages yet; this screen is reachable only from mock data.
-    private var tracks: [TrackItem] {
-        catalog.tracks(forArtistName: name)
+    private func loadTracks() async {
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            let result = try await catalog.tracks(forArtistName: name)
+            guard !Task.isCancelled else { return }
+            tracks = result
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = catalog.message(for: error)
+        }
     }
 
     var body: some View {
@@ -379,7 +398,7 @@ struct ArtistDetailView: View {
                 LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                     DetailHeroBanner(
                         title: name,
-                        subtitle: "Artist profile placeholder",
+                        subtitle: catalog.isMock ? "Sample artist tracks" : "Songs matching \(name)",
                         badge: "Artist",
                         systemImage: "person.fill",
                         accentHex: accentHex,
@@ -395,10 +414,14 @@ struct ArtistDetailView: View {
                         )
                     }
 
+                    DetailLoadStatus(isLoading: isLoading, errorMessage: loadError) {
+                        reloadNonce += 1
+                    }
+
                     DetailTrackListSection(
                         headerTitle: "Popular",
                         tracks: tracks,
-                        emptyMessage: "Artist pages are not available yet."
+                        emptyMessage: "No songs found for \(name)."
                     )
 
                     DetailMockFooter()
@@ -411,6 +434,9 @@ struct ArtistDetailView: View {
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .task(id: reloadNonce) {
+            await loadTracks()
+        }
     }
 }
 
@@ -797,8 +823,8 @@ private struct DetailTrackListSection: View {
                     .astralCardChrome(tokens: tokens)
             } else {
                 LazyVStack(spacing: tokens.spacingSmall) {
-                    ForEach(tracks, id: \.id) { track in
-                        TrackRowView(track: track, queueContext: tracks)
+                    ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                        TrackRowView(track: track, queueContext: tracks, queueIndex: index)
                     }
                 }
             }
@@ -836,7 +862,7 @@ private struct DetailMockFooter: View {
 private struct DetailLoadStatus: View {
     let isLoading: Bool
     let errorMessage: String?
-    let retry: () -> Void
+    let retry: @MainActor () -> Void
 
     @EnvironmentObject private var lookStore: LookStore
 

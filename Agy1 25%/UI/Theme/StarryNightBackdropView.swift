@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 private struct StarSpec {
@@ -308,6 +309,7 @@ struct AstralLookBackdrop: View {
     }
 }
 
+@MainActor
 private struct AstralCardChromeModifier: ViewModifier {
     let tokens: AstralLookTokens
     let fill: Color?

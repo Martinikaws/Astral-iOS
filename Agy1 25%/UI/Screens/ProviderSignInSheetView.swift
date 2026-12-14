@@ -4,6 +4,7 @@
 // configure or delegate a WKWebView: the service's ProviderPage owns the navigation delegate, the script
 // bridge and the popup handling. This sheet only hosts it and reports `signInState`.
 
+import Foundation
 import SwiftUI
 import UIKit
 import WebKit
@@ -101,6 +102,7 @@ private struct ProviderSignInContent: View {
 
                 VStack(spacing: 0) {
                     HostedWebView(webView: core.signInView)
+                        .id(ObjectIdentifier(core.signInView))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     statusBar
@@ -141,8 +143,12 @@ private struct ProviderSignInContent: View {
         }
         .onAppear {
             if core.signInState == .signedIn {
+                session.isSignInSheetPresented = false
                 dismiss()
             }
+        }
+        .onDisappear {
+            session.isSignInSheetPresented = false
         }
     }
 

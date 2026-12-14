@@ -13,6 +13,7 @@ final class AstralCoreService: ObservableObject {
     @Published private(set) var signInState: SignInState = .idle
     @Published private(set) var queue = AstralPlaybackQueue()
     @Published private(set) var lastError: String?
+    @Published private(set) var lastPlaybackError: String?
     @Published private(set) var isChangingTrack = false
 
     private enum Reading {
@@ -56,7 +57,7 @@ final class AstralCoreService: ObservableObject {
         player.finished = { [weak self] in self?.trackEnded() }
         player.failed = { [weak self] error in
             guard let self, !self.webActive else { return }
-            self.record(error ?? PlaybackFailure.loadingFailed)
+            self.record(error ?? PlaybackFailure.loadingFailed, isPlayback: true)
             if self.player.state.phase == .idle { self.endPlayback() }
         }
     }
@@ -119,6 +120,30 @@ final class AstralCoreService: ObservableObject {
             case .youtubeMusic(let account):
                 let results = try await account.searchCollections(term)
                 return results.filter { $0.kind == kind }
+            }
+        }
+    }
+
+    /// Searches playlists and albums together (one request on YouTube Music, two on Spotify with partial fallback).
+    func searchCollections(_ term: String) async throws -> [CatalogCollection] {
+        try await catalog {
+            switch session {
+            case .spotify(let account):
+                var combined: [CatalogCollection] = []
+                var firstError: Error?
+                for kind in [CatalogCollection.Kind.playlist, CatalogCollection.Kind.album] {
+                    do {
+                        combined.append(contentsOf: try await account.searchCollections(term, kind: kind))
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if firstError == nil { firstError = error }
+                    }
+                }
+                if combined.isEmpty, let firstError { throw firstError }
+                return combined
+            case .youtubeMusic(let account):
+                return try await account.searchCollections(term)
             }
         }
     }
@@ -219,6 +244,7 @@ final class AstralCoreService: ObservableObject {
     }
 
     func stop() {
+        lastPlaybackError = nil
         endPlayback()
         queue = AstralPlaybackQueue()
     }
@@ -230,10 +256,11 @@ final class AstralCoreService: ObservableObject {
         isChangingTrack = true
         defer { isChangingTrack = false }
         lastError = nil
+        lastPlaybackError = nil
         do {
             try await operation()
         } catch {
-            record(error)
+            record(error, isPlayback: true)
             throw error
         }
     }
@@ -295,7 +322,14 @@ final class AstralCoreService: ObservableObject {
         tasks.monitor?.cancel()
         tasks.monitor = nil
         if webActive {
-            session.stop()
+            // Skipping page.stopMedia() when staying on the Spotify web player avoids
+            // async WKWebView.pauseAllMediaPlayback racing with the next track's start.
+            let stayingOnSpotifyWeb = session.page.site == .spotify && target.current?.authorizedURL == nil
+            if stayingOnSpotifyWeb {
+                session.clearSelection()
+            } else {
+                session.stop()
+            }
             if target.current?.authorizedURL != nil {
                 try? audio.setActive(false, options: .notifyOthersOnDeactivation)
             }
@@ -338,7 +372,7 @@ final class AstralCoreService: ObservableObject {
         if let url = entry.authorizedURL {
             do {
                 try startNative(queue.selecting(next), song: entry.song, url: url)
-            } catch { record(error) }
+            } catch { record(error, isPlayback: true) }
         } else {
             let token = revision
             Task { @MainActor [weak self] in
@@ -361,6 +395,7 @@ final class AstralCoreService: ObservableObject {
         guard reading != nil, !showingAd else { throw PlaybackFailure.unavailable }
         let token = revision
         lastError = nil
+        lastPlaybackError = nil
         do {
             if webActive {
                 try await session.transport(action)
@@ -377,7 +412,7 @@ final class AstralCoreService: ObservableObject {
                 }
             }
         } catch {
-            if token == revision { record(error) }
+            if token == revision { record(error, isPlayback: true) }
             throw error
         }
     }
@@ -401,7 +436,7 @@ final class AstralCoreService: ObservableObject {
                     default: try await self.transport(action)
                     }
                 } catch {
-                    if token == self.revision { self.record(error) }
+                    if token == self.revision { self.record(error, isPlayback: true) }
                 }
             }
         }
@@ -427,10 +462,12 @@ final class AstralCoreService: ObservableObject {
     private func monitorWebPlayback(token: Int) {
         tasks.monitor = Task { @MainActor [weak self] in
             var misses = 0
+            var transientErrors = 0
             while !Task.isCancelled {
                 do {
                     guard let self, self.revision == token else { return }
                     let matched = try await self.readWebState(token: token)
+                    transientErrors = 0
                     if matched {
                         misses = 0
                     } else {
@@ -439,9 +476,18 @@ final class AstralCoreService: ObservableObject {
                     }
                 } catch {
                     guard let self, self.revision == token, !Task.isCancelled else { return }
-                    self.record(error)
-                    self.endPlayback()
-                    return
+                    let isTransient: Bool = {
+                        if let pageError = error as? PageChannel.Failure, pageError == .timeout { return true }
+                        if let catError = error as? CatalogFailure, catError == .malformed { return true }
+                        return false
+                    }()
+                    if isTransient, transientErrors < 4 {
+                        transientErrors += 1
+                    } else {
+                        self.record(error, isPlayback: true)
+                        self.endPlayback()
+                        return
+                    }
                 }
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
@@ -487,22 +533,29 @@ final class AstralCoreService: ObservableObject {
         return true
     }
 
-    private func record(_ error: Error) {
+    private func record(_ error: Error, isPlayback: Bool = false) {
         guard !(error is CancellationError), !Task.isCancelled else { return }
         if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
             signInState = .needsSignIn
         }
         // Only show known, credential-free messages in the UI.
+        let message: String?
         switch error {
-        case let failure as CatalogFailure: lastError = failure.errorDescription
-        case let failure as PageChannel.Failure: lastError = failure.errorDescription
-        case let failure as PlaybackFailure: lastError = failure.errorDescription
+        case let failure as CatalogFailure: message = failure.errorDescription
+        case let failure as PageChannel.Failure: message = failure.errorDescription
+        case let failure as PlaybackFailure: message = failure.errorDescription
         case let failure as URLError where failure.code == .notConnectedToInternet:
-            lastError = "You are offline. Check your connection and try again."
+            message = "You are offline. Check your connection and try again."
         case let failure as URLError where failure.code == .timedOut:
-            lastError = "The connection timed out. Try again."
-        case let failure as URLError where failure.code == .cancelled: break
-        default: lastError = "Playback or the provider connection failed. Try again."
+            message = "The connection timed out. Try again."
+        case let failure as URLError where failure.code == .cancelled: message = nil
+        default: message = "Playback or the provider connection failed. Try again."
+        }
+        if let message {
+            lastError = message
+            if isPlayback {
+                lastPlaybackError = message
+            }
         }
     }
 }

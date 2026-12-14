@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -35,7 +36,7 @@ struct MainShellView: View {
                 standardTabShellView
             }
         }
-        .overlay(alignment: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             PlaybackErrorBanner()
         }
         .onChange(of: lookStore.activeLook) { _ in
@@ -61,40 +62,59 @@ struct MainShellView: View {
             SquaredPlayerOverlayView(stage: $squaredStage)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
-        .tint(lookStore.tokens.accent)
+        .tint(
+            playback.currentTrack.map { Color.liftedAccent(fromHex: $0.accentHex) }
+                ?? lookStore.tokens.accent
+        )
     }
 
-    @ViewBuilder
     private var activeSquaredTabStack: some View {
-        switch router.selectedTab {
-        case .home:
-            NavigationStack(path: $router.homePath) {
-                HomeView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+        ZStack {
+            squaredTabStack(for: .home) {
+                NavigationStack(path: $router.homePath) {
+                    HomeView()
+                        .navigationDestination(for: AppRoute.self) { route in
+                            destinationView(for: route)
+                                .toolbarColorScheme(.dark, for: .navigationBar)
+                        }
+                        .toolbarColorScheme(.dark, for: .navigationBar)
+                }
             }
-        case .search:
-            NavigationStack(path: $router.searchPath) {
-                SearchView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+
+            squaredTabStack(for: .search) {
+                NavigationStack(path: $router.searchPath) {
+                    SearchView()
+                        .navigationDestination(for: AppRoute.self) { route in
+                            destinationView(for: route)
+                                .toolbarColorScheme(.dark, for: .navigationBar)
+                        }
+                        .toolbarColorScheme(.dark, for: .navigationBar)
+                }
             }
-        case .library:
-            NavigationStack(path: $router.libraryPath) {
-                LibraryView()
-                    .navigationDestination(for: AppRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbarColorScheme(.dark, for: .navigationBar)
-                    }
-                    .toolbarColorScheme(.dark, for: .navigationBar)
+
+            squaredTabStack(for: .library) {
+                NavigationStack(path: $router.libraryPath) {
+                    LibraryView()
+                        .navigationDestination(for: AppRoute.self) { route in
+                            destinationView(for: route)
+                                .toolbarColorScheme(.dark, for: .navigationBar)
+                        }
+                        .toolbarColorScheme(.dark, for: .navigationBar)
+                }
             }
         }
+    }
+
+    private func squaredTabStack<Content: View>(
+        for tab: AppTab,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isSelected = router.selectedTab == tab
+        return content()
+            .opacity(isSelected ? 1 : 0)
+            .allowsHitTesting(isSelected)
+            .accessibilityHidden(!isSelected)
+            .zIndex(isSelected ? 1 : 0)
     }
 
     private var standardTabShellView: some View {

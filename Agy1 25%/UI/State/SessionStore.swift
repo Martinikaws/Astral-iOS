@@ -47,6 +47,9 @@ final class SessionStore: ObservableObject {
     @Published private(set) var coreGeneration: Int = 0
     @Published private(set) var signInState: AstralCoreService.SignInState = .idle
     @Published private(set) var isRestoring: Bool = false
+    /// Tracks whether `ProviderSignInSheetView` is actively presenting `core.signInView`, so
+    /// `RootFlowView` only keeps `core.signInView` mounted off-sheet when the sheet is closed.
+    @Published var isSignInSheetPresented: Bool = false
 
     /// Called synchronously whenever the core service is created or dropped, so the playback and catalog stores
     /// are rebound before any screen can read them (set once by RootFlowView).
@@ -117,6 +120,7 @@ final class SessionStore: ObservableObject {
 
     /// The sign-in sheet was cancelled before the service reported `.signedIn`.
     func cancelSignIn() {
+        isSignInSheetPresented = false
         guard authStage != .signedIn else { return }
         core?.stop()
         discardCore()
@@ -136,6 +140,7 @@ final class SessionStore: ObservableObject {
     }
 
     func signOut() {
+        isSignInSheetPresented = false
         core?.stop()
         discardCore()
         currentAccount = nil
@@ -151,7 +156,7 @@ final class SessionStore: ObservableObject {
 
     private func makeCore(for provider: AccountProvider) -> AstralCoreService? {
         guard let site = provider.coreSite else { return nil }
-        discardCore()
+        discardCore(preserveSheetFlag: true)
         let service = AstralCoreService(provider: site)
         selectedProvider = provider
         core = service
@@ -166,8 +171,11 @@ final class SessionStore: ObservableObject {
         return service
     }
 
-    private func discardCore() {
+    private func discardCore(preserveSheetFlag: Bool = false) {
         signInObservation = nil
+        if !preserveSheetFlag {
+            isSignInSheetPresented = false
+        }
         if core != nil {
             core = nil
             coreGeneration &+= 1
@@ -182,6 +190,7 @@ final class SessionStore: ObservableObject {
         switch state {
         case .signedIn:
             isRestoring = false
+            isSignInSheetPresented = false
             currentAccount = Self.accountSummary(for: selectedProvider)
             defaults.set(selectedProvider.rawValue, forKey: Self.lastProviderKey)
             authStage = .signedIn

@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @main
@@ -54,6 +55,17 @@ struct RootFlowView: View {
     var body: some View {
         ZStack {
             AstralLookBackdrop()
+
+            // Keep the provider WKWebView attached to the window hierarchy during session restore
+            // and after sign-in so iOS WebKit does not suspend bridge timers or page audio playback.
+            if let core = session.core, !session.isSignInSheetPresented {
+                HostedWebView(webView: core.signInView)
+                    .id(session.coreGeneration)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
 
             switch session.authStage {
             case .welcome:

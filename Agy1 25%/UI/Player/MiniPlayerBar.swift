@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -68,12 +69,26 @@ struct MiniPlayerBar: View {
                 .frame(width: 40, height: 40)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(lookStore.tokens.primaryText)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    HStack(spacing: 6) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(lookStore.tokens.primaryText)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
-                    Text(track.artistName)
+                        if playback.isAdPlaying {
+                            Text("Ad")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(lookStore.tokens.onAccent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule()
+                                        .fill(lookStore.tokens.accent)
+                                )
+                        }
+                    }
+
+                    Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
                         .font(.caption)
                         .foregroundColor(lookStore.tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
@@ -85,7 +100,11 @@ struct MiniPlayerBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Now playing: \(track.title) by \(track.artistName)")
+        .accessibilityLabel(
+            playback.isAdPlaying
+                ? "Advertisement playing"
+                : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")"
+        )
         .accessibilityHint("Opens the full player")
     }
 
@@ -94,16 +113,34 @@ struct MiniPlayerBar: View {
         Button {
             playback.togglePlayPause()
         } label: {
-            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(lookStore.tokens.primaryText)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
+            Group {
+                if playback.isBuffering {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(lookStore.tokens.primaryText)
+                } else {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(lookStore.tokens.primaryText)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-        .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+        .disabled(playback.isAdPlaying)
+        .opacity(playback.isAdPlaying ? 0.4 : 1)
+        .accessibilityLabel(
+            playback.isBuffering
+                ? "Buffering"
+                : (playback.isPlaying ? "Pause" : "Play")
+        )
+        .accessibilityHint(
+            playback.isAdPlaying
+                ? "Playback controls are disabled during an ad"
+                : (playback.isPlaying ? "Pauses playback" : "Resumes playback")
+        )
 
         if track.isPodcastEpisode {
             Button {
@@ -117,8 +154,14 @@ struct MiniPlayerBar: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Skip forward 15 seconds")
-            .accessibilityHint("Advances the episode by 15 seconds")
+            .accessibilityHint(
+                playback.isAdPlaying
+                    ? "Disabled during an ad"
+                    : "Advances the episode by 15 seconds"
+            )
         } else {
             Button {
                 playback.nextTrack()
@@ -131,8 +174,14 @@ struct MiniPlayerBar: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Next track")
-            .accessibilityHint("Skips to the next track in the queue")
+            .accessibilityHint(
+                playback.isAdPlaying
+                    ? "Disabled during an ad"
+                    : "Skips to the next track in the queue"
+            )
         }
     }
 

@@ -33,8 +33,9 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let script: String
     private var navigation: WKNavigation?
     private var acceptingMessages = false
-    private var readyTimeout: Task<Void, Never>?
-    private var renewal: (from: Int, to: Int)?
+    private let timeoutHolder = ReadyTimeoutHolder()
+    private var loadID = 0
+    private var renewal: (from: Int, toLoad: Int)?
     private(set) var phase: Phase = .idle {
         didSet { phaseChanged?(phase) }
     }
@@ -65,11 +66,12 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(_ url: URL) {
+        loadID += 1
         guard let started = view.load(URLRequest(url: url)) else {
             invalidate(.failed(.unavailable))
             return
         }
-        begin(started)
+        begin(started, isExplicitLoad: true)
     }
 
     /// Coalesce simultaneous authentication failures, without retrying a request
@@ -79,18 +81,19 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard phase == .ready, trusts(view.url), let started = view.reload() else {
                 throw CatalogFailure.signedOut
             }
-            begin(started)
-            renewal = (oldGeneration, channel.generation)
+            loadID += 1
+            begin(started, isExplicitLoad: true)
+            renewal = (oldGeneration, loadID)
         }
-        guard let renewal, renewal.from == oldGeneration, renewal.to == channel.generation else {
+        guard let renewal, renewal.from == oldGeneration, renewal.toLoad == loadID else {
             throw PageChannel.Failure.reloaded
         }
         try await waitUntilReady()
     }
 
     func waitUntilReady(while isCurrent: @MainActor () -> Bool = { true }) async throws {
-        let generation = channel.generation
-        while generation == channel.generation {
+        let targetLoad = loadID
+        while loadID == targetLoad {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
             switch phase {
@@ -109,6 +112,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func stopMedia() {
         if phase == .loading {
+            loadID += 1
             view.stopLoading()
             invalidate(.idle)
         }
@@ -124,12 +128,19 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    private func begin(_ started: WKNavigation) {
+    private func begin(_ started: WKNavigation, isExplicitLoad: Bool = false) {
         guard started !== navigation else { return }
-        invalidate(.loading)
+        // HTTP or client-side redirects while a load is already in flight should not
+        // abort waitUntilReady() with `.reloaded`; only external loads or navigations
+        // starting after the page left `.loading` bump `loadID`.
+        let isRedirectDuringLoad = !isExplicitLoad && phase == .loading
+        if !isExplicitLoad && !isRedirectDuringLoad {
+            loadID += 1
+        }
+        invalidate(.loading, preserveRenewal: isRedirectDuringLoad)
         navigation = started
         let generation = channel.generation
-        readyTimeout = Task { @MainActor [weak self] in
+        timeoutHolder.task = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             guard let self, self.channel.generation == generation, self.phase == .loading else { return }
             self.invalidate(.failed(.timeout))
@@ -144,7 +155,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let navigation, navigation === self.navigation else { return }
         guard trusts(webView.url) else {
             // Interactive account pages may take as long as the user needs.
-            readyTimeout?.cancel()
+            timeoutHolder.cancel()
             phase = .interactive
             return
         }
@@ -180,12 +191,14 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if phase == .interactive, navigationAction.targetFrame == nil,
            navigationAction.request.url?.scheme?.lowercased() == "https",
            let started = webView.load(navigationAction.request) {
-            begin(started)
+            loadID += 1
+            begin(started, isExplicitLoad: true)
         }
         return nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loadID += 1
         invalidate(.failed(.reloaded))
     }
 
@@ -197,12 +210,13 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return url.scheme == "https" && host == site.rawValue && (url.port == nil || url.port == 443)
     }
 
-    private func invalidate(_ next: Phase) {
-        readyTimeout?.cancel()
-        readyTimeout = nil
+    private func invalidate(_ next: Phase, preserveRenewal: Bool = false) {
+        timeoutHolder.cancel()
         acceptingMessages = false
         navigation = nil
-        renewal = nil
+        if !preserveRenewal {
+            renewal = nil
+        }
         channel.reset()
         phase = next
     }
@@ -224,9 +238,22 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                   let payload = envelope["payload"] as? String else { return }
             owner.channel.receive(Data(payload.utf8), from: generation)
             if owner.channel.ready && owner.phase == .loading {
-                owner.readyTimeout?.cancel()
+                owner.timeoutHolder.cancel()
                 owner.phase = .ready
             }
         }
+    }
+}
+
+private final class ReadyTimeoutHolder {
+    var task: Task<Void, Never>?
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+
+    deinit {
+        task?.cancel()
     }
 }

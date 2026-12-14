@@ -32,6 +32,7 @@ final class CatalogStore: ObservableObject {
     @Published private(set) var homeShelves: [HomeShelf] = []
     @Published private(set) var isLoadingHome: Bool = false
     @Published private(set) var homeError: String?
+    @Published private(set) var attachGeneration: Int = 0
 
     private let registry: CatalogRegistry
     private var core: AstralCoreService?
@@ -60,9 +61,20 @@ final class CatalogStore: ObservableObject {
     func attach(core newCore: AstralCoreService?) {
         if core === newCore { return }
         core = newCore
+        attachGeneration &+= 1
         homeShelves = []
         homeError = nil
         isLoadingHome = false
+    }
+
+    // MARK: - CatalogService helpers
+
+    private func catalogSearch(_ term: String, using service: any CatalogService) async throws -> [CatalogSong] {
+        try await service.search(term)
+    }
+
+    private func catalogBrowse(_ collection: CatalogCollection, using service: any CatalogService) async throws -> [CatalogSong] {
+        try await service.browse(collection)
     }
 
     // MARK: - Home
@@ -85,6 +97,12 @@ final class CatalogStore: ObservableObject {
 
     var shortcuts: [MediaCardItem] {
         isMock ? MockCatalog.homeShortcuts : []
+    }
+
+    /// Static genre discovery tiles shown before the user types a search query.
+    /// In live mode, tapping a category runs a real `CatalogService.search(_:)` for that genre.
+    var browseCategories: [BrowseCategory] {
+        MockCatalog.browseCategories
     }
 
     func loadHome(force: Bool = false) async {
@@ -128,20 +146,21 @@ final class CatalogStore: ObservableObject {
             )
         }
 
-        let songs = try await core.search(term)
+        let songs = try await catalogSearch(term, using: core)
         registry.register(songs)
 
         var cards: [MediaCardItem] = []
-        for kind in [CatalogCollection.Kind.playlist, CatalogCollection.Kind.album] {
-            do {
-                let collections = try await core.searchCollections(term, kind: kind)
-                registry.register(collections)
-                cards.append(contentsOf: collections.map { MediaCardItem($0) })
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Partial results: the songs above are still shown.
+        do {
+            let collections = try await core.searchCollections(term)
+            registry.register(collections)
+            var seenIDs = Set<String>()
+            for collection in collections where seenIDs.insert(collection.uri).inserted {
+                cards.append(MediaCardItem(collection))
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Partial results: the songs above are still shown.
         }
         return SearchOutcome(tracks: songs.map { TrackItem($0) }, cards: cards)
     }
@@ -163,24 +182,29 @@ final class CatalogStore: ObservableObject {
         guard let collection = registry.collection(for: id) else {
             throw CatalogStoreError.unknownCollection
         }
-        let songs = try await core.browse(collection)
+        let songs = try await catalogBrowse(collection, using: core)
         registry.register(songs)
         return songs.map { TrackItem($0) }
     }
 
     /// Browse categories are static genre tiles; in live mode they run a song search for the genre name.
     func tracks(forCategoryTitle title: String, categoryID: String) async throws -> [TrackItem] {
-        guard core != nil else {
+        guard let core else {
             let matched = MockCatalog.tracks(forCollectionID: categoryID)
             return matched.isEmpty ? MockCatalog.tracks : matched
         }
-        let outcome = try await search(title)
-        return outcome.tracks
+        let songs = try await catalogSearch(title, using: core)
+        registry.register(songs)
+        return songs.map { TrackItem($0) }
     }
 
-    func tracks(forArtistName name: String) -> [TrackItem] {
-        guard core == nil else { return [] }
-        let matched = MockCatalog.tracks(forArtistName: name)
-        return matched.isEmpty ? MockCatalog.tracks : matched
+    func tracks(forArtistName name: String) async throws -> [TrackItem] {
+        guard let core else {
+            let matched = MockCatalog.tracks(forArtistName: name)
+            return matched.isEmpty ? MockCatalog.tracks : matched
+        }
+        let songs = try await catalogSearch(name, using: core)
+        registry.register(songs)
+        return songs.map { TrackItem($0) }
     }
 }

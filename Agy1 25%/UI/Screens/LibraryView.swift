@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -44,7 +45,7 @@ struct LibraryView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         Color.clear
-                            .frame(height: 0)
+                            .frame(height: 1)
                             .accessibilityHidden(true)
                             .id("top")
 
@@ -187,9 +188,11 @@ struct LibraryView: View {
         subtitle: String,
         systemImage: String,
         accentColor: Color,
-        action: @escaping () -> Void
+        action: @escaping @MainActor () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            action()
+        } label: {
             HStack(spacing: tokens.spacingMedium) {
                 ZStack {
                     RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
@@ -241,7 +244,7 @@ struct LibraryView: View {
             if filteredEntries.isEmpty {
                 Text(catalog.isMock
                     ? "No sample library items match this filter."
-                    : "Your provider library is not connected yet. Liked Songs and Recently Played below work for songs you play in Astral.")
+                    : "Your provider library is not connected yet. Liked Songs and Recently Played above work for songs you play in Astral.")
                     .font(.subheadline)
                     .foregroundColor(tokens.secondaryText)
                     .padding(tokens.spacingMedium)

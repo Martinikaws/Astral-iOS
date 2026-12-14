@@ -78,11 +78,15 @@ enum ProviderSession: Sendable {
         }
     }
 
-    func stop() {
-        page.stopMedia()
+    func clearSelection() {
         switch self {
         case .spotify(let session): session.clearSelection()
         case .youtubeMusic(let session): session.clearSelection()
         }
+    }
+
+    func stop() {
+        page.stopMedia()
+        clearSelection()
     }
 }

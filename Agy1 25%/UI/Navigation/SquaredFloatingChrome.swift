@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 enum SquaredPlayerStage: Int, Equatable, Hashable {
@@ -236,13 +237,27 @@ struct SquaredFloatingMiniPlayer: View {
                 .frame(width: 42, height: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(tokens.primaryText)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(tokens.primaryText)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    Text(track.artistName)
+                        if playback.isAdPlaying {
+                            Text("Ad")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(tokens.onAccent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule()
+                                        .fill(liftedAccent)
+                                )
+                        }
+                    }
+
+                    Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
                         .font(.caption)
                         .foregroundColor(tokens.secondaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
@@ -255,7 +270,11 @@ struct SquaredFloatingMiniPlayer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Now playing: \(track.title) by \(track.artistName)")
+        .accessibilityLabel(
+            playback.isAdPlaying
+                ? "Advertisement playing"
+                : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")"
+        )
         .accessibilityHint("Opens the compact player sheet. Drag up to expand.")
     }
 
@@ -264,16 +283,34 @@ struct SquaredFloatingMiniPlayer: View {
         Button {
             playback.togglePlayPause()
         } label: {
-            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(tokens.primaryText)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
+            Group {
+                if playback.isBuffering {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(tokens.primaryText)
+                } else {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(tokens.primaryText)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-        .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+        .disabled(playback.isAdPlaying)
+        .opacity(playback.isAdPlaying ? 0.4 : 1)
+        .accessibilityLabel(
+            playback.isBuffering
+                ? "Buffering"
+                : (playback.isPlaying ? "Pause" : "Play")
+        )
+        .accessibilityHint(
+            playback.isAdPlaying
+                ? "Playback controls are disabled during an ad"
+                : (playback.isPlaying ? "Pauses playback" : "Resumes playback")
+        )
 
         if track.isPodcastEpisode {
             Button {
@@ -287,8 +324,14 @@ struct SquaredFloatingMiniPlayer: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Skip forward 15 seconds")
-            .accessibilityHint("Advances the episode by 15 seconds")
+            .accessibilityHint(
+                playback.isAdPlaying
+                    ? "Disabled during an ad"
+                    : "Advances the episode by 15 seconds"
+            )
         } else {
             Button {
                 playback.nextTrack()
@@ -301,8 +344,14 @@ struct SquaredFloatingMiniPlayer: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Next track")
-            .accessibilityHint("Skips to the next track in the queue")
+            .accessibilityHint(
+                playback.isAdPlaying
+                    ? "Disabled during an ad"
+                    : "Skips to the next track in the queue"
+            )
         }
     }
 
@@ -736,24 +785,40 @@ struct SquaredPlayerOverlayView: View {
             .frame(width: 72, height: 72)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(track.title)
-                    .font(.headline)
-                    .astralTitleStyle(tokens: tokens)
-                    .foregroundColor(tokens.primaryText)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(track.title)
+                        .font(.headline)
+                        .astralTitleStyle(tokens: tokens)
+                        .foregroundColor(tokens.primaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                Text(track.artistName)
+                    if playback.isAdPlaying {
+                        Text("Ad")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(tokens.onAccent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(liftedAccent)
+                            )
+                    }
+                }
+
+                Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
                     .font(.subheadline)
                     .foregroundColor(tokens.secondaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text(secondaryCaption)
-                    .font(.caption)
-                    .foregroundColor(tokens.secondaryText.opacity(0.85))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !playback.isAdPlaying && !secondaryCaption.isEmpty {
+                    Text(secondaryCaption)
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText.opacity(0.85))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .accessibilityElement(children: .combine)
 
@@ -809,8 +874,10 @@ struct SquaredPlayerOverlayView: View {
                         .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
                 .accessibilityLabel("Skip backward 15 seconds")
-                .accessibilityHint("Rewinds the episode by 15 seconds")
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Rewinds the episode by 15 seconds")
             } else {
                 Button {
                     playback.previousTrack()
@@ -823,8 +890,10 @@ struct SquaredPlayerOverlayView: View {
                         .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
                 .accessibilityLabel("Previous track")
-                .accessibilityHint("Plays the previous track or restarts the current track")
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Plays the previous track or restarts the current track")
             }
 
             Button {
@@ -835,15 +904,23 @@ struct SquaredPlayerOverlayView: View {
                         .fill(liftedAccent)
                         .frame(width: 56, height: 56)
 
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(tokens.onAccent)
+                    if playback.isBuffering {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(tokens.onAccent)
+                    } else {
+                        Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(tokens.onAccent)
+                    }
                 }
                 .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-            .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
+            .accessibilityLabel(playback.isBuffering ? "Buffering" : (playback.isPlaying ? "Pause" : "Play"))
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : (playback.isPlaying ? "Pauses playback" : "Resumes playback"))
 
             if isPodcast {
                 Button {
@@ -857,8 +934,10 @@ struct SquaredPlayerOverlayView: View {
                         .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
                 .accessibilityLabel("Skip forward 15 seconds")
-                .accessibilityHint("Advances the episode by 15 seconds")
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Advances the episode by 15 seconds")
             } else {
                 Button {
                     playback.nextTrack()
@@ -871,8 +950,10 @@ struct SquaredPlayerOverlayView: View {
                         .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
                 .accessibilityLabel("Next track")
-                .accessibilityHint("Skips to the next track")
+                .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Skips to the next track")
             }
 
             Spacer(minLength: 0)
@@ -1109,7 +1190,18 @@ struct SquaredPlayerOverlayView: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if track.isExplicit {
+                    if playback.isAdPlaying {
+                        Text("Ad")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(tokens.onAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(liftedAccent)
+                            )
+                            .accessibilityLabel("Advertisement")
+                    } else if track.isExplicit {
                         Text("E")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(tokens.onAccent)
@@ -1123,17 +1215,19 @@ struct SquaredPlayerOverlayView: View {
                     }
                 }
 
-                Text(track.artistName)
+                Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
                     .font(.headline.weight(.regular))
                     .foregroundColor(tokens.secondaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text(track.albumTitle)
-                    .font(.caption)
-                    .foregroundColor(tokens.secondaryText.opacity(0.85))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !playback.isAdPlaying && !track.albumTitle.isEmpty {
+                    Text(track.albumTitle)
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText.opacity(0.85))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .accessibilityElement(children: .combine)
 
@@ -1187,8 +1281,10 @@ struct SquaredPlayerOverlayView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Previous track")
-            .accessibilityHint("Plays the previous track or restarts the current track")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Plays the previous track or restarts the current track")
 
             Spacer(minLength: 0)
 
@@ -1200,16 +1296,24 @@ struct SquaredPlayerOverlayView: View {
                         .fill(liftedAccent)
                         .frame(width: 64, height: 64)
 
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(tokens.onAccent)
+                    if playback.isBuffering {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(tokens.onAccent)
+                    } else {
+                        Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(tokens.onAccent)
+                    }
                 }
                 .shadow(color: liftedAccent.opacity(0.35), radius: 14, x: 0, y: 6)
                 .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-            .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
+            .accessibilityLabel(playback.isBuffering ? "Buffering" : (playback.isPlaying ? "Pause" : "Play"))
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : (playback.isPlaying ? "Pauses playback" : "Resumes playback"))
 
             Spacer(minLength: 0)
 
@@ -1224,8 +1328,10 @@ struct SquaredPlayerOverlayView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Next track")
-            .accessibilityHint("Skips to the next track")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Skips to the next track")
 
             Spacer(minLength: 0)
 
@@ -1298,7 +1404,7 @@ struct SquaredPlayerOverlayView: View {
         return VStack(spacing: tokens.spacingSmall) {
             Slider(value: scrubberBinding, in: 0...max(playback.durationSeconds, 1))
                 .tint(accent)
-                .disabled(playback.durationSeconds <= 0)
+                .disabled(playback.durationSeconds <= 0 || playback.isAdPlaying)
                 .accessibilityLabel(isPodcast ? "Episode playback position" : "Playback position")
                 .accessibilityValue(
                     isPodcast

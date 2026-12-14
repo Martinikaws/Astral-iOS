@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -40,7 +41,12 @@ struct OnboardingView: View {
                 .padding(.bottom, lookStore.tokens.spacingLarge)
             }
         }
-        .sheet(item: $signInSheetProvider) { provider in
+        .sheet(item: $signInSheetProvider, onDismiss: {
+            session.isSignInSheetPresented = false
+            if session.authStage != .signedIn {
+                session.cancelSignIn()
+            }
+        }) { provider in
             ProviderSignInSheetView(provider: provider)
                 .environmentObject(session)
                 .environmentObject(playback)
@@ -92,10 +98,14 @@ struct OnboardingView: View {
     private func providerButton(for provider: AccountProvider) -> some View {
         Button {
             if provider.coreSite != nil {
+                // Unmount the background WKWebView host before the sheet presents the same view.
+                session.isSignInSheetPresented = true
                 // Creates the core service for this provider and starts its interactive sign-in;
                 // the sheet then hosts that service's own web view.
                 if session.beginSignIn(provider: provider) != nil {
                     signInSheetProvider = provider
+                } else {
+                    session.isSignInSheetPresented = false
                 }
             } else {
                 session.signInOffline()

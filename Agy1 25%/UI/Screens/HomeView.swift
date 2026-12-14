@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -50,7 +51,7 @@ struct HomeView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         Color.clear
-                            .frame(height: 0)
+                            .frame(height: 1)
                             .accessibilityHidden(true)
                             .id("top")
 
@@ -76,7 +77,7 @@ struct HomeView: View {
                         .padding(.bottom, tokens.spacingLarge)
                     }
                 }
-                .task {
+                .task(id: catalog.attachGeneration) {
                     await catalog.loadHome()
                 }
                 .refreshable {

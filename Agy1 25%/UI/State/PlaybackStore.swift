@@ -36,6 +36,19 @@ final class CatalogRegistry {
     func collection(for id: String) -> CatalogCollection? {
         collections[id]
     }
+
+    func clear() {
+        songs.removeAll()
+        collections.removeAll()
+    }
+}
+
+/// Occurrence-unique queue row wrapper so playlists/queues with repeated track URIs
+/// never collide in SwiftUI `ForEach` / `List` move and delete operations.
+struct QueueEntryItem: Identifiable, Equatable {
+    let id: String
+    let index: Int
+    let track: TrackItem
 }
 
 @MainActor
@@ -47,6 +60,7 @@ final class PlaybackStore: ObservableObject {
     @Published var likedTrackIDs: Set<String>
     @Published var currentTimeSeconds: Double = 0
     @Published var queue: [TrackItem]
+    @Published private(set) var currentQueueIndex: Int?
     @Published var playbackSpeed: PodcastPlaybackSpeed = .x1_0
     @Published var sleepTimer: SleepTimerOption = .off
     @Published var savedEpisodeIDs: Set<String>
@@ -62,6 +76,7 @@ final class PlaybackStore: ObservableObject {
     private var coreObservation: AnyCancellable?
     private var seekTask: Task<Void, Never>?
     private var seekHoldUntil: Date = .distantPast
+    private var lastSeenCoreError: String?
     private var likedTrackCache: [String: TrackItem] = [:]
 
     init(
@@ -74,6 +89,9 @@ final class PlaybackStore: ObservableObject {
         self.registry = registry ?? CatalogRegistry()
         self.currentTrack = initialTrack
         self.queue = queue
+        if let initialTrack {
+            self.currentQueueIndex = queue.firstIndex(where: { $0.id == initialTrack.id })
+        }
         self.likedTrackIDs = Set(likedTracks.map(\.id))
         self.savedEpisodeIDs = savedEpisodeIDs
         for track in likedTracks {
@@ -109,6 +127,7 @@ final class PlaybackStore: ObservableObject {
         seekTask = nil
         core = newCore
         resetPlaybackState()
+        clearSessionState()
         guard let newCore else { return }
         coreObservation = newCore.objectWillChange.sink { [weak self] _ in
             // objectWillChange fires before the change lands, so read the core on the next main-actor turn.
@@ -122,6 +141,7 @@ final class PlaybackStore: ObservableObject {
     private func resetPlaybackState() {
         currentTrack = nil
         queue = []
+        currentQueueIndex = nil
         isPlaying = false
         isBuffering = false
         isAdPlaying = false
@@ -130,16 +150,28 @@ final class PlaybackStore: ObservableObject {
         seekHoldUntil = .distantPast
     }
 
-    /// Stops playback and empties the queue (used on sign-out).
+    private func clearSessionState() {
+        recentlyPlayed = []
+        likedTrackIDs = []
+        likedTrackCache = [:]
+        savedEpisodeIDs = []
+        errorMessage = nil
+        lastSeenCoreError = nil
+        registry.clear()
+    }
+
+    /// Stops playback and empties all per-session state (used on sign-out).
     func stopAndClear() {
         seekTask?.cancel()
         seekTask = nil
         core?.stop()
         resetPlaybackState()
+        clearSessionState()
     }
 
     func dismissError() {
         errorMessage = nil
+        lastSeenCoreError = core?.lastPlaybackError
     }
 
     private func syncFromCore() {
@@ -150,6 +182,10 @@ final class PlaybackStore: ObservableObject {
             queue = newQueue
         }
 
+        if currentQueueIndex != core.queue.index {
+            currentQueueIndex = core.queue.index
+        }
+
         let newCurrent = core.queue.current.map { TrackItem($0.song) }
         if newCurrent != currentTrack {
             currentTrack = newCurrent
@@ -158,7 +194,7 @@ final class PlaybackStore: ObservableObject {
             }
         }
 
-        if let snapshot = core.playback {
+        if let snapshot: PlaybackSnapshot = core.playback {
             let playingNow = !snapshot.isPaused
             if isPlaying != playingNow { isPlaying = playingNow }
             if isBuffering != snapshot.isBuffering { isBuffering = snapshot.isBuffering }
@@ -181,8 +217,12 @@ final class PlaybackStore: ObservableObject {
             }
         }
 
-        if let message = core.lastError, message != errorMessage {
-            errorMessage = message
+        let coreError = core.lastPlaybackError
+        if coreError != lastSeenCoreError {
+            lastSeenCoreError = coreError
+            if let coreError, !coreError.isEmpty {
+                errorMessage = coreError
+            }
         }
     }
 
@@ -196,9 +236,11 @@ final class PlaybackStore: ObservableObject {
 
     private func report(_ error: Error) {
         if error is CancellationError { return }
-        errorMessage = core?.lastError
+        let message = core?.lastPlaybackError
             ?? (error as? PlaybackFailure)?.errorDescription
             ?? "Playback failed. Try again."
+        lastSeenCoreError = core?.lastPlaybackError
+        errorMessage = message
     }
 
     /// Runs one async core command, then re-reads the core so optimistic UI state is corrected.
@@ -244,24 +286,68 @@ final class PlaybackStore: ObservableObject {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    /// Occurrence-unique queue rows safe for `ForEach` / `List` even when a playlist repeats a URI.
+    var queueEntries: [QueueEntryItem] {
+        var counts: [String: Int] = [:]
+        var items: [QueueEntryItem] = []
+        items.reserveCapacity(queue.count)
+        for (index, track) in queue.enumerated() {
+            let occurrence = counts[track.id, default: 0]
+            counts[track.id] = occurrence + 1
+            items.append(
+                QueueEntryItem(
+                    id: "\(track.id)#\(occurrence)",
+                    index: index,
+                    track: track
+                )
+            )
+        }
+        return items
+    }
+
     // MARK: - Transport
 
-    func play(_ track: TrackItem, queue: [TrackItem]? = nil) {
-        var seenIDs = Set<String>()
-        let requested = (queue ?? []).filter { seenIDs.insert($0.id).inserted }
-
+    func play(_ track: TrackItem, queue: [TrackItem]? = nil, startingAt requestedIndex: Int? = nil) {
         if isLive {
-            var list = requested
-            if !list.contains(where: { $0.id == track.id }) {
+            guard !isAdPlaying else { return }
+            let list: [TrackItem]
+            let desiredIndex: Int?
+            if let queue, !queue.isEmpty {
+                list = queue
+                if let requestedIndex, queue.indices.contains(requestedIndex), queue[requestedIndex].id == track.id {
+                    desiredIndex = requestedIndex
+                } else {
+                    desiredIndex = queue.firstIndex(where: { $0.id == track.id })
+                }
+            } else {
                 list = [track]
+                desiredIndex = 0
             }
-            let songs = list.compactMap { registry.song(for: $0.id) }
-            guard let startIndex = songs.firstIndex(where: { $0.uri == track.id }) else {
+
+            var songs: [CatalogSong] = []
+            var mappedStartIndex: Int?
+            for (index, item) in list.enumerated() {
+                guard let song = registry.song(for: item.id) else { continue }
+                if index == desiredIndex {
+                    mappedStartIndex = songs.count
+                }
+                songs.append(song)
+            }
+            if mappedStartIndex == nil {
+                mappedStartIndex = songs.firstIndex(where: { $0.uri == track.id })
+            }
+            if mappedStartIndex == nil, let directSong = registry.song(for: track.id) {
+                songs = [directSong]
+                mappedStartIndex = 0
+            }
+            guard let startIndex = mappedStartIndex else {
                 errorMessage = "This item cannot be played."
                 return
             }
+
             errorMessage = nil
             currentTrack = track
+            currentQueueIndex = startIndex
             currentTimeSeconds = 0
             isPlaying = true
             isBuffering = true
@@ -271,19 +357,44 @@ final class PlaybackStore: ObservableObject {
             return
         }
 
+        var seenIDs = Set<String>()
+        let requested = (queue ?? []).filter { seenIDs.insert($0.id).inserted }
         if !requested.isEmpty {
             self.queue = requested
         } else if self.queue.isEmpty {
             self.queue = [track]
         }
         currentTrack = track
+        currentQueueIndex = self.queue.firstIndex(where: { $0.id == track.id })
+        currentTimeSeconds = 0
+        isPlaying = true
+    }
+
+    func selectQueueItem(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        if isLive {
+            guard !isAdPlaying else { return }
+            errorMessage = nil
+            currentTrack = queue[index]
+            currentQueueIndex = index
+            currentTimeSeconds = 0
+            isPlaying = true
+            isBuffering = true
+            runCore { core in
+                try await core.select(at: index)
+            }
+            return
+        }
+
+        currentTrack = queue[index]
+        currentQueueIndex = index
         currentTimeSeconds = 0
         isPlaying = true
     }
 
     func togglePlayPause() {
         if isLive {
-            guard currentTrack != nil else { return }
+            guard currentTrack != nil, !isAdPlaying else { return }
             let wasPlaying = isPlaying
             isPlaying.toggle()
             runCore { core in
@@ -299,6 +410,7 @@ final class PlaybackStore: ObservableObject {
         if currentTrack == nil {
             guard let fallback = queue.first else { return }
             currentTrack = fallback
+            currentQueueIndex = 0
             currentTimeSeconds = 0
         } else if !isPlaying && durationSeconds > 0 && currentTimeSeconds >= durationSeconds {
             currentTimeSeconds = 0
@@ -308,6 +420,7 @@ final class PlaybackStore: ObservableObject {
 
     func nextTrack() {
         if isLive {
+            guard !isAdPlaying else { return }
             runCore { core in try await core.next() }
             return
         }
@@ -315,26 +428,31 @@ final class PlaybackStore: ObservableObject {
         guard !queue.isEmpty else { return }
 
         if isShuffled, queue.count > 1 {
-            let candidates = queue.filter { $0.id != currentTrack?.id }
-            if let next = candidates.randomElement() {
-                currentTrack = next
+            let candidates = queue.indices.filter { queue[$0].id != currentTrack?.id }
+            if let nextIndex = candidates.randomElement() {
+                currentTrack = queue[nextIndex]
+                currentQueueIndex = nextIndex
                 currentTimeSeconds = 0
                 return
             }
         }
 
-        if let currentTrack,
-           let currentIndex = queue.firstIndex(where: { $0.id == currentTrack.id }) {
+        if let currentIndex = currentQueueIndex ?? currentTrack.flatMap({ current in
+            queue.firstIndex(where: { $0.id == current.id })
+        }) {
             let nextIndex = (currentIndex + 1) % queue.count
             self.currentTrack = queue[nextIndex]
+            self.currentQueueIndex = nextIndex
         } else {
             self.currentTrack = queue[0]
+            self.currentQueueIndex = 0
         }
         currentTimeSeconds = 0
     }
 
     func previousTrack() {
         if isLive {
+            guard !isAdPlaying else { return }
             // The core restarts the track when more than three seconds have elapsed, like Android.
             runCore { core in try await core.previous() }
             return
@@ -350,18 +468,22 @@ final class PlaybackStore: ObservableObject {
             return
         }
 
-        if let currentTrack,
-           let currentIndex = queue.firstIndex(where: { $0.id == currentTrack.id }) {
+        if let currentIndex = currentQueueIndex ?? currentTrack.flatMap({ current in
+            queue.firstIndex(where: { $0.id == current.id })
+        }) {
             let previousIndex = (currentIndex - 1 + queue.count) % queue.count
             self.currentTrack = queue[previousIndex]
+            self.currentQueueIndex = previousIndex
         } else {
             self.currentTrack = queue[0]
+            self.currentQueueIndex = 0
         }
         currentTimeSeconds = 0
     }
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
+        if isLive && isAdPlaying { return }
         let upperBound = max(0, durationSeconds)
         let target = min(max(0, seconds), upperBound)
         currentTimeSeconds = target
@@ -530,6 +652,9 @@ final class PlaybackStore: ObservableObject {
         }
 
         queue.move(fromOffsets: validSource, toOffset: clampedDestination)
+        if let currentTrack {
+            currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
+        }
     }
 
     func removeQueueItems(at offsets: IndexSet) {
@@ -542,31 +667,43 @@ final class PlaybackStore: ObservableObject {
                 for offset in validOffsets.sorted(by: >) {
                     try core.remove(at: offset)
                 }
-            } catch {
+            } catch PlaybackFailure.invalidIndex {
                 errorMessage = "The track that is playing cannot be removed from the queue."
+            } catch {
+                report(error)
             }
             syncFromCore()
             return
         }
 
-        let removedCurrentIndex: Int? = currentTrack.flatMap { current in
-            validOffsets.first { queue[$0].id == current.id }
-        }
+        let removedCurrentIndex: Int? = currentQueueIndex.flatMap { validOffsets.contains($0) ? $0 : nil }
+            ?? currentTrack.flatMap { current in
+                validOffsets.first { queue[$0].id == current.id }
+            }
 
         queue.remove(atOffsets: validOffsets)
 
         if let removedCurrentIndex {
             if queue.isEmpty {
                 currentTrack = nil
+                currentQueueIndex = nil
                 isPlaying = false
                 currentTimeSeconds = 0
             } else {
                 let removedBeforeCurrent = validOffsets.filter { $0 < removedCurrentIndex }.count
                 let nextIndex = min(max(0, removedCurrentIndex - removedBeforeCurrent), queue.count - 1)
                 currentTrack = queue[nextIndex]
+                currentQueueIndex = nextIndex
                 currentTimeSeconds = 0
             }
+        } else if let currentTrack {
+            currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
         }
+    }
+
+    func removeQueueItem(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        removeQueueItems(at: IndexSet(integer: index))
     }
 
     func removeQueueItem(id: String) {
@@ -581,6 +718,9 @@ final class PlaybackStore: ObservableObject {
             return
         }
         queue.move(fromOffsets: IndexSet(integer: index), toOffset: index - 1)
+        if let currentTrack {
+            currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
+        }
     }
 
     func moveQueueItemDown(at index: Int) {
@@ -590,35 +730,42 @@ final class PlaybackStore: ObservableObject {
             return
         }
         queue.move(fromOffsets: IndexSet(integer: index), toOffset: index + 2)
+        if let currentTrack {
+            currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
+        }
     }
 
     func playNext(_ track: TrackItem) {
-        if currentTrack?.id == track.id {
-            return
-        }
         if isLive {
             liveEnqueue(track, playNext: true)
+            return
+        }
+        if currentTrack?.id == track.id {
             return
         }
         queue.removeAll { $0.id == track.id }
         if let currentTrack,
            let currentIndex = queue.firstIndex(where: { $0.id == currentTrack.id }) {
             queue.insert(track, at: currentIndex + 1)
+            currentQueueIndex = currentIndex
         } else {
             queue.insert(track, at: 0)
         }
     }
 
     func addToQueue(_ track: TrackItem) {
-        if currentTrack?.id == track.id {
-            return
-        }
         if isLive {
             liveEnqueue(track, playNext: false)
             return
         }
+        if currentTrack?.id == track.id {
+            return
+        }
         queue.removeAll { $0.id == track.id }
         queue.append(track)
+        if let currentTrack {
+            currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
+        }
     }
 
     private func liveMove(from source: Int, to destination: Int) {
@@ -635,17 +782,6 @@ final class PlaybackStore: ObservableObject {
         guard let core, let song = registry.song(for: track.id) else {
             errorMessage = "This item cannot be queued."
             return
-        }
-        // The UI keys rows by track id, so keep one queue row per track.
-        let entries = core.queue.entries
-        if let existing = entries.indices.first(where: {
-            entries[$0].song.uri == track.id && $0 != core.queue.index
-        }) {
-            do {
-                try core.remove(at: existing)
-            } catch {
-                report(error)
-            }
         }
         do {
             try core.enqueue(song, playNext: playNext)

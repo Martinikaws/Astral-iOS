@@ -1,5 +1,6 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
 
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -176,7 +177,18 @@ struct NowPlayingSheetView: View {
                         .foregroundColor(lookStore.tokens.primaryText)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
-                    if track.isExplicit {
+                    if playback.isAdPlaying {
+                        Text("Ad")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(lookStore.tokens.onAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(lookStore.tokens.accent)
+                            )
+                            .accessibilityLabel("Advertisement")
+                    } else if track.isExplicit {
                         Text("E")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(lookStore.tokens.onAccent)
@@ -190,15 +202,17 @@ struct NowPlayingSheetView: View {
                     }
                 }
 
-                Text(track.artistName)
+                Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
                     .font(.headline.weight(.regular))
                     .foregroundColor(lookStore.tokens.secondaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
-                Text(track.albumTitle)
-                    .font(.caption)
-                    .foregroundColor(lookStore.tokens.secondaryText)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                if !playback.isAdPlaying && !track.albumTitle.isEmpty {
+                    Text(track.albumTitle)
+                        .font(.caption)
+                        .foregroundColor(lookStore.tokens.secondaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
             }
             .accessibilityElement(children: .combine)
 
@@ -224,7 +238,7 @@ struct NowPlayingSheetView: View {
         VStack(spacing: lookStore.tokens.spacingSmall) {
             Slider(value: scrubberBinding, in: 0...max(playback.durationSeconds, 1))
                 .tint(lookStore.tokens.accent)
-                .disabled(playback.durationSeconds <= 0)
+                .disabled(playback.durationSeconds <= 0 || playback.isAdPlaying)
                 .accessibilityLabel("Playback position")
                 .accessibilityValue(
                     "\(MockCatalog.formatTime(playback.currentTimeSeconds)) of \(MockCatalog.formatTime(playback.durationSeconds))"
@@ -278,8 +292,10 @@ struct NowPlayingSheetView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Previous track")
-            .accessibilityHint("Plays the previous track or restarts the current track")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Plays the previous track or restarts the current track")
 
             Spacer(minLength: 0)
 
@@ -291,15 +307,23 @@ struct NowPlayingSheetView: View {
                         .fill(lookStore.tokens.accent)
                         .frame(width: 64, height: 64)
 
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(lookStore.tokens.onAccent)
+                    if playback.isBuffering {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(lookStore.tokens.onAccent)
+                    } else {
+                        Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(lookStore.tokens.onAccent)
+                    }
                 }
                 .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-            .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
+            .accessibilityLabel(playback.isBuffering ? "Buffering" : (playback.isPlaying ? "Pause" : "Play"))
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : (playback.isPlaying ? "Pauses playback" : "Resumes playback"))
 
             Spacer(minLength: 0)
 
@@ -314,8 +338,10 @@ struct NowPlayingSheetView: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
             .accessibilityLabel("Next track")
-            .accessibilityHint("Skips to the next track")
+            .accessibilityHint(playback.isAdPlaying ? "Disabled during an ad" : "Skips to the next track")
 
             Spacer(minLength: 0)
 
@@ -504,8 +530,10 @@ struct NowPlayingQueueSheet: View {
                         }
 
                         List {
-                            ForEach(playback.queue, id: \.id) { track in
-                                queueRow(for: track)
+                            ForEach(playback.queueEntries) { entry in
+                                let isCurrent = isCurrentQueueEntry(entry)
+                                queueRow(for: entry, isCurrent: isCurrent)
+                                    .deleteDisabled(playback.isLive && isCurrent)
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)
                                     .listRowInsets(
@@ -573,18 +601,23 @@ struct NowPlayingQueueSheet: View {
         .tint(tokens.accent)
     }
 
-    private func queueRow(for track: TrackItem) -> some View {
-        let isCurrent = playback.currentTrack?.id == track.id
-        let index = playback.queue.firstIndex(where: { $0.id == track.id })
-        let canMoveUp = (index ?? 0) > 0
-        let canMoveDown: Bool = {
-            guard let index else { return false }
-            return index + 1 < playback.queue.count
-        }()
+    private func isCurrentQueueEntry(_ entry: QueueEntryItem) -> Bool {
+        if let currentIndex = playback.currentQueueIndex {
+            return currentIndex == entry.index
+        }
+        return playback.currentTrack?.id == entry.track.id
+    }
+
+    private func queueRow(for entry: QueueEntryItem, isCurrent: Bool) -> some View {
+        let track = entry.track
+        let index = entry.index
+        let canMoveUp = index > 0
+        let canMoveDown = index + 1 < playback.queue.count
+        let canRemove = !(playback.isLive && isCurrent)
 
         return Button {
-            guard editMode == .inactive else { return }
-            playback.play(track, queue: playback.queue)
+            guard editMode == .inactive, !playback.isAdPlaying else { return }
+            playback.selectQueueItem(at: index)
         } label: {
             HStack(spacing: tokens.spacingSmall) {
                 AstralArtworkView(
@@ -638,27 +671,25 @@ struct NowPlayingQueueSheet: View {
         )
         .accessibilityHint(
             editMode == .inactive
-                ? "Plays \(track.title)"
+                ? (playback.isAdPlaying ? "Track selection is disabled during an ad" : "Plays \(track.title)")
                 : "Use actions to reorder or remove \(track.title)"
         )
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityActions {
             if canMoveUp {
                 Button("Move Up") {
-                    if let currentIndex = playback.queue.firstIndex(where: { $0.id == track.id }) {
-                        playback.moveQueueItemUp(at: currentIndex)
-                    }
+                    playback.moveQueueItemUp(at: index)
                 }
             }
             if canMoveDown {
                 Button("Move Down") {
-                    if let currentIndex = playback.queue.firstIndex(where: { $0.id == track.id }) {
-                        playback.moveQueueItemDown(at: currentIndex)
-                    }
+                    playback.moveQueueItemDown(at: index)
                 }
             }
-            Button("Remove from Queue") {
-                playback.removeQueueItem(id: track.id)
+            if canRemove {
+                Button("Remove from Queue") {
+                    playback.removeQueueItem(at: index)
+                }
             }
         }
     }
