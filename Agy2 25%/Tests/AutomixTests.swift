@@ -5,6 +5,12 @@ import AVFoundation
 import XCTest
 @testable import AstralAutomix
 
+/// Result hand-off for `runOrSkip`: generic types cannot be nested inside a generic function.
+final class RunOrSkipSlot<T>: @unchecked Sendable {
+    let lock = NSLock()
+    var result: Result<T, Error>?
+}
+
 final class AutomixTests: XCTestCase {
     private func makeAnalysis(
         bpm: Double,
@@ -123,11 +129,7 @@ final class AutomixTests: XCTestCase {
     /// (reported, not failing) rather than a killed test process. Wall-clock is used ONLY for this skip
     /// decision, never for a pass/fail assertion.
     private func runOrSkip<T>(_ what: String, seconds: Double = 10, _ body: @escaping () throws -> T) throws -> T {
-        final class Slot: @unchecked Sendable {
-            let lock = NSLock()
-            var result: Result<T, Error>?
-        }
-        let slot = Slot()
+        let slot = RunOrSkipSlot<T>()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             let r = Result { try body() }
