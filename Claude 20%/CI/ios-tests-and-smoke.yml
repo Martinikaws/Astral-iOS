@@ -53,6 +53,15 @@ jobs:
           set -o pipefail
           xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-agy2.log" | tail -n 40
 
+      - name: Collect crash reports from the test runs
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p "$OUT/crash"
+          ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tee "$OUT/crash/list.txt" || true
+          cp ~/Library/Logs/DiagnosticReports/*.ips "$OUT/crash/" 2>/dev/null || true
+          cp ~/Library/Logs/DiagnosticReports/*.crash "$OUT/crash/" 2>/dev/null || true
+
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
