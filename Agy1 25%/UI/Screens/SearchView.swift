@@ -18,7 +18,13 @@ struct SearchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tabletMetrics) private var tabletMetrics
+    @Environment(\.tabletPageBottomClearance) private var tabletPageBottomClearance
+    @Environment(\.tabletSearchFocusToken) private var tabletSearchFocusToken
+    @Environment(\.tabletVerticalScrollHandler) private var tabletVerticalScrollHandler
 
+    @FocusState private var isTabletSearchFocused: Bool
+    @State private var measuredContentWidth: CGFloat = 0
     @State private var query: String = ""
     @State private var outcome: CatalogStore.SearchOutcome?
     @State private var isSearching: Bool = false
@@ -37,6 +43,17 @@ struct SearchView: View {
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.flexible())]
         }
+        if tabletMetrics.usesTabletPageAdaptations {
+            let fallbackWidth = min(
+                tabletMetrics.pageContentWidth(for: lookStore.activeLook),
+                TabletWindowMetrics.maxPageWidth
+            )
+            let effectiveWidth = measuredContentWidth > 0 ? measuredContentWidth : fallbackWidth
+            return Array(
+                repeating: GridItem(.flexible(), spacing: tokens.spacingSmall),
+                count: tabletMetrics.searchCategoryColumns(for: effectiveWidth)
+            )
+        }
         return [
             GridItem(.flexible(), spacing: tokens.spacingSmall),
             GridItem(.flexible(), spacing: tokens.spacingSmall)
@@ -49,28 +66,22 @@ struct SearchView: View {
             AstralLookBackdrop()
 
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear
-                            .frame(height: 1)
-                            .accessibilityHidden(true)
-                            .id("top")
-
-                        LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
-                            if trimmedQuery.isEmpty {
-                                browseCategoriesSection
-                            } else {
-                                searchResultsSection
-                            }
-                        }
+                VStack(spacing: 0) {
+                    if tabletMetrics.usesTabletPageAdaptations {
+                        TabletSearchFieldBar(
+                            query: $query,
+                            isFocused: $isTabletSearchFocused,
+                            prompt: "Songs, albums, playlists"
+                        )
                         .padding(.horizontal, tokens.spacingMedium)
-                        .padding(.top, tokens.spacingSmall)
-                        .padding(.bottom, tokens.spacingLarge)
+                        .padding(.vertical, tokens.spacingSmall)
+                        .tabletCappedWidth(TabletWindowMetrics.maxPageWidth, enabled: true)
                     }
+
+                    searchScrollView(proxy: proxy)
                 }
-                .astralScrollDismissesKeyboardInteractively()
-                .onChange(of: router.searchScrollToTopToken) { token in
-                    guard token != 0 else { return }
+                .onChange(of: tabletSearchFocusToken) { token in
+                    guard token != 0, tabletMetrics.usesTabletPageAdaptations else { return }
                     if reduceMotion {
                         proxy.scrollTo("top", anchor: .top)
                     } else {
@@ -78,15 +89,64 @@ struct SearchView: View {
                             proxy.scrollTo("top", anchor: .top)
                         }
                     }
+                    isTabletSearchFocused = true
                 }
             }
         }
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
         .astralDarkNavigationBar()
-        .searchable(text: $query, prompt: "Songs, albums, playlists")
+        .tabletConditionalSearchable(
+            enabled: !tabletMetrics.usesTabletPageAdaptations,
+            text: $query,
+            prompt: "Songs, albums, playlists"
+        )
         .task(id: key) {
             await runSearch(key: key)
+        }
+    }
+
+    private func searchScrollView(proxy: ScrollViewProxy) -> some View {
+        let effectiveBottomClearance = tabletMetrics.usesTabletPageAdaptations ? tabletPageBottomClearance : 0
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                if tabletVerticalScrollHandler != nil {
+                    TabletVerticalScrollProbe(coordinateSpace: "searchTabletScroll")
+                }
+
+                Color.clear
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
+                    .id("top")
+
+                LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
+                    if trimmedQuery.isEmpty {
+                        browseCategoriesSection
+                    } else {
+                        searchResultsSection
+                    }
+                }
+                .padding(.horizontal, tokens.spacingMedium)
+                .padding(.top, tokens.spacingSmall)
+                .padding(.bottom, tokens.spacingLarge + effectiveBottomClearance)
+            }
+            .tabletMeasureWidth { measuredContentWidth = $0 }
+            .tabletCappedWidth(
+                TabletWindowMetrics.maxPageWidth,
+                enabled: tabletMetrics.usesTabletPageAdaptations
+            )
+        }
+        .coordinateSpace(name: "searchTabletScroll")
+        .astralScrollDismissesKeyboardInteractively()
+        .onChange(of: router.searchScrollToTopToken) { token in
+            guard token != 0 else { return }
+            if reduceMotion {
+                proxy.scrollTo("top", anchor: .top)
+            } else {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo("top", anchor: .top)
+                }
+            }
         }
     }
 

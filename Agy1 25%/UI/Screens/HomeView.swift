@@ -12,6 +12,9 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tabletMetrics) private var tabletMetrics
+    @Environment(\.tabletPageBottomClearance) private var tabletPageBottomClearance
+    @Environment(\.tabletVerticalScrollHandler) private var tabletVerticalScrollHandler
 
     @State private var selectedFilter: HomeFilter = .all
 
@@ -23,10 +26,47 @@ struct HomeView: View {
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.flexible())]
         }
+        if tabletMetrics.usesTabletPageAdaptations {
+            return Array(
+                repeating: GridItem(.flexible(), spacing: tokens.spacingSmall),
+                count: tabletMetrics.homeShortcutColumns()
+            )
+        }
         return [
             GridItem(.flexible(), spacing: tokens.spacingSmall),
             GridItem(.flexible(), spacing: tokens.spacingSmall)
         ]
+    }
+
+    private var usesSquaredTabletQuickPicks: Bool {
+        tabletMetrics.usesTabletPageAdaptations
+            && lookStore.activeLook == .squared
+            && !dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var squaredQuickPicksChunks: [[MediaCardItem]] {
+        let items = catalog.shortcuts
+        guard !items.isEmpty else { return [] }
+        return stride(from: 0, to: items.count, by: 4).map { start in
+            Array(items[start..<min(start + 4, items.count)])
+        }
+    }
+
+    private var shelfCardWidth: CGFloat {
+        if dynamicTypeSize.isAccessibilitySize {
+            return 240
+        }
+        if tabletMetrics.isPadIdiom && tabletMetrics.isLarge {
+            switch lookStore.activeLook {
+            case .basic:
+                return TabletWindowMetrics.largeBasicHomeCardSize
+            case .starryNight:
+                return TabletWindowMetrics.largeStarryShelfCardWidth
+            case .squared:
+                return 164
+            }
+        }
+        return 148
     }
 
     private var visibleShelves: [HomeShelf] {
@@ -44,12 +84,17 @@ struct HomeView: View {
     }
 
     var body: some View {
+        let effectiveBottomClearance = tabletMetrics.usesTabletPageAdaptations ? tabletPageBottomClearance : 0
         ZStack {
             AstralLookBackdrop()
 
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
+                        if tabletVerticalScrollHandler != nil {
+                            TabletVerticalScrollProbe(coordinateSpace: "homeTabletScroll")
+                        }
+
                         Color.clear
                             .frame(height: 1)
                             .accessibilityHidden(true)
@@ -59,7 +104,11 @@ struct HomeView: View {
                             filterChipsRow
 
                             if selectedFilter != .podcasts, !catalog.shortcuts.isEmpty {
-                                shortcutsGrid
+                                if usesSquaredTabletQuickPicks {
+                                    squaredQuickPicksSection
+                                } else {
+                                    shortcutsGrid
+                                }
                             }
 
                             if visibleShelves.isEmpty {
@@ -74,9 +123,10 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, tokens.spacingMedium)
                         .padding(.top, tokens.spacingSmall)
-                        .padding(.bottom, tokens.spacingLarge)
+                        .padding(.bottom, tokens.spacingLarge + effectiveBottomClearance)
                     }
                 }
+                .coordinateSpace(name: "homeTabletScroll")
                 .task(id: catalog.attachGeneration) {
                     await catalog.loadHome()
                 }
@@ -157,42 +207,62 @@ struct HomeView: View {
     private var shortcutsGrid: some View {
         LazyVGrid(columns: shortcutColumns, spacing: tokens.spacingSmall) {
             ForEach(catalog.shortcuts, id: \.id) { card in
-                Button {
-                    router.handleRoute(for: card)
-                } label: {
-                    HStack(spacing: tokens.spacingSmall) {
-                        AstralArtworkView(
-                            url: card.artworkURL,
-                            accentHex: card.accentHex,
-                            fallbackSystemImage: card.systemImage,
-                            isCircular: card.kind == .artist,
-                            cornerRadius: tokens.controlCornerRadius,
-                            iconFontSize: 18,
-                            showsHairline: tokens.showsCardHairline
-                        )
-                        .frame(width: 48, height: 48)
-
-                        Text(card.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(tokens.primaryText)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .multilineTextAlignment(.leading)
-
-                        Spacer(minLength: 4)
-                    }
-                    .padding(6)
-                    .astralCardChrome(tokens: tokens)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(card.title), \(card.subtitle)")
-                .accessibilityHint("Opens \(card.title)")
+                shortcutCardButton(card)
             }
         }
     }
 
+    private var squaredQuickPicksSection: some View {
+        let columnWidth = tabletMetrics.squaredQuickPicksColumnWidth()
+        return ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: tokens.spacingMedium) {
+                ForEach(Array(squaredQuickPicksChunks.enumerated()), id: \.offset) { _, columnItems in
+                    VStack(spacing: tokens.spacingSmall) {
+                        ForEach(columnItems, id: \.id) { card in
+                            shortcutCardButton(card)
+                        }
+                    }
+                    .frame(width: columnWidth, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func shortcutCardButton(_ card: MediaCardItem) -> some View {
+        Button {
+            router.handleRoute(for: card)
+        } label: {
+            HStack(spacing: tokens.spacingSmall) {
+                AstralArtworkView(
+                    url: card.artworkURL,
+                    accentHex: card.accentHex,
+                    fallbackSystemImage: card.systemImage,
+                    isCircular: card.kind == .artist,
+                    cornerRadius: tokens.controlCornerRadius,
+                    iconFontSize: 18,
+                    showsHairline: tokens.showsCardHairline
+                )
+                .frame(width: 48, height: 48)
+
+                Text(card.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(tokens.primaryText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 4)
+            }
+            .padding(6)
+            .astralCardChrome(tokens: tokens)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(card.title), \(card.subtitle)")
+        .accessibilityHint("Opens \(card.title)")
+    }
+
     private func shelfSection(_ shelf: HomeShelf) -> some View {
-        let cardWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 240 : 148
+        let cardWidth: CGFloat = shelfCardWidth
 
         return VStack(alignment: .leading, spacing: tokens.spacingSmall) {
             Text(shelf.title)

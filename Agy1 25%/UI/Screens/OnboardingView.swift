@@ -10,6 +10,7 @@ struct OnboardingView: View {
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tabletMetrics) private var tabletMetrics
 
     @State private var signInSheetProvider: AccountProvider?
 
@@ -39,6 +40,10 @@ struct OnboardingView: View {
                 }
                 .padding(.horizontal, lookStore.tokens.spacingLarge)
                 .padding(.bottom, lookStore.tokens.spacingLarge)
+                .tabletCappedWidth(
+                    TabletWindowMetrics.welcomeColumnWidth,
+                    enabled: tabletMetrics.isPadIdiom && tabletMetrics.isLarge
+                )
             }
         }
         .sheet(item: $signInSheetProvider, onDismiss: {

@@ -55,6 +55,7 @@ final class AppRouter: ObservableObject {
     @Published var homeScrollToTopToken: Int = 0
     @Published var searchScrollToTopToken: Int = 0
     @Published var libraryScrollToTopToken: Int = 0
+    @Published var searchFocusToken: Int = 0
 
     func selectTab(_ tab: AppTab) {
         if tab == selectedTab {
@@ -79,6 +80,47 @@ final class AppRouter: ObservableObject {
                 }
             }
         } else {
+            selectedTab = tab
+        }
+    }
+
+    /// Tablet dock navigation matching Android `IPAD-SPEC.md` §2 & §4:
+    /// - Collapses an open Now Playing overlay when a dock tab is activated.
+    /// - Re-tapping the selected tab pops a detail stack to its root in every Look.
+    /// - Re-tapping an already-visible root scrolls Home/Library to top or focuses Search
+    ///   in Astral Basic and Starry Night, while Squared leaves the root's scroll and focus intact.
+    /// - Switching to Home from another tab opens Home at its root while retaining its scroll position.
+    /// - Switching to Search or Library preserves their saved navigation stacks and local state.
+    func selectTabletTab(_ tab: AppTab, for look: AstralLookID) {
+        if isNowPlayingPresented {
+            isNowPlayingPresented = false
+        }
+
+        if tab == selectedTab {
+            switch tab {
+            case .home:
+                if !homePath.isEmpty {
+                    popToRoot(tab: .home)
+                } else if look != .squared {
+                    homeScrollToTopToken &+= 1
+                }
+            case .search:
+                if !searchPath.isEmpty {
+                    popToRoot(tab: .search)
+                } else if look != .squared {
+                    searchFocusToken &+= 1
+                }
+            case .library:
+                if !libraryPath.isEmpty {
+                    popToRoot(tab: .library)
+                } else if look != .squared {
+                    libraryScrollToTopToken &+= 1
+                }
+            }
+        } else {
+            if tab == .home && !homePath.isEmpty {
+                popToRoot(tab: .home)
+            }
             selectedTab = tab
         }
     }
@@ -125,6 +167,7 @@ final class AppRouter: ObservableObject {
         homeScrollToTopToken = 0
         searchScrollToTopToken = 0
         libraryScrollToTopToken = 0
+        searchFocusToken = 0
     }
 
     func handleRoute(for card: MediaCardItem) {

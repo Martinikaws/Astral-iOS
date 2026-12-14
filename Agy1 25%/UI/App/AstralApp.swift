@@ -73,7 +73,9 @@ struct RootFlowView: View {
                 if session.isRestoring {
                     RestoringSessionView()
                 } else {
-                    OnboardingView()
+                    TabletWindowMetricsReader { _ in
+                        OnboardingView()
+                    }
                 }
             case .signedIn:
                 MainShellView()

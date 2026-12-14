@@ -10,6 +10,8 @@ struct SettingsView: View {
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tabletMetrics) private var tabletMetrics
+    @Environment(\.tabletPageBottomClearance) private var tabletPageBottomClearance
 
     init() {}
 
@@ -19,18 +21,41 @@ struct SettingsView: View {
         ZStack {
             AstralLookBackdrop()
 
-            List {
-                accountSection
-                appearanceSection
-                playbackSection
-                aboutSection
-            }
-            .listStyle(.insetGrouped)
-            .astralHideScrollContentBackground()
+            settingsList
+                .tabletCappedWidth(
+                    TabletWindowMetrics.maxPageWidth,
+                    enabled: tabletMetrics.usesTabletPageAdaptations
+                )
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .astralDarkNavigationBar()
+    }
+
+    @ViewBuilder
+    private var settingsList: some View {
+        let baseList = List {
+            accountSection
+            appearanceSection
+            playbackSection
+            aboutSection
+        }
+        .listStyle(.insetGrouped)
+        .astralHideScrollContentBackground()
+
+        if tabletMetrics.usesTabletPageAdaptations {
+            baseList
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if tabletPageBottomClearance > 0 {
+                        Color.clear
+                            .frame(height: tabletPageBottomClearance)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        } else {
+            baseList
+        }
     }
 
     private var accountSection: some View {

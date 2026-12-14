@@ -11,12 +11,33 @@ struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.tabletMetrics) private var tabletMetrics
+    @Environment(\.tabletPageBottomClearance) private var tabletPageBottomClearance
+    @Environment(\.tabletVerticalScrollHandler) private var tabletVerticalScrollHandler
 
     @State private var selectedFilter: LibraryFilter = .all
+    @State private var isGridViewEnabled: Bool = false
 
     init() {}
 
     private var tokens: AstralLookTokens { lookStore.tokens }
+
+    private var showsGridToggle: Bool {
+        tabletMetrics.usesTabletPageAdaptations
+            && lookStore.activeLook != .squared
+            && !dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var usesLibraryGrid: Bool {
+        showsGridToggle && isGridViewEnabled
+    }
+
+    private var libraryGridColumns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: tokens.spacingMedium),
+            count: tabletMetrics.libraryGridColumns()
+        )
+    }
 
     // The core cannot read the provider library yet, so live mode has no library entries.
     // TODO: bind to a library read once Core exposes one.
@@ -38,12 +59,17 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let effectiveBottomClearance = tabletMetrics.usesTabletPageAdaptations ? tabletPageBottomClearance : 0
         ZStack {
             AstralLookBackdrop()
 
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
+                        if tabletVerticalScrollHandler != nil {
+                            TabletVerticalScrollProbe(coordinateSpace: "libraryTabletScroll")
+                        }
+
                         Color.clear
                             .frame(height: 1)
                             .accessibilityHidden(true)
@@ -51,15 +77,31 @@ struct LibraryView: View {
 
                         LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                             filterChipsRow
+                                .tabletCappedWidth(
+                                    TabletWindowMetrics.maxPageWidth,
+                                    enabled: tabletMetrics.usesTabletPageAdaptations
+                                )
+
                             quickLinksCard
+                                .tabletCappedWidth(
+                                    TabletWindowMetrics.maxPageWidth,
+                                    enabled: tabletMetrics.usesTabletPageAdaptations
+                                )
+
                             libraryEntriesSection
+                                .tabletCappedWidth(
+                                    TabletWindowMetrics.maxPageWidth,
+                                    enabled: tabletMetrics.usesTabletPageAdaptations && !(usesLibraryGrid && !filteredEntries.isEmpty)
+                                )
+
                             mockDataFooter
                         }
                         .padding(.horizontal, tokens.spacingMedium)
                         .padding(.top, tokens.spacingSmall)
-                        .padding(.bottom, tokens.spacingLarge)
+                        .padding(.bottom, tokens.spacingLarge + effectiveBottomClearance)
                     }
                 }
+                .coordinateSpace(name: "libraryTabletScroll")
                 .onChange(of: router.libraryScrollToTopToken) { token in
                     guard token != 0 else { return }
                     if reduceMotion {
@@ -235,11 +277,45 @@ struct LibraryView: View {
 
     private var libraryEntriesSection: some View {
         VStack(alignment: .leading, spacing: tokens.spacingSmall) {
-            Text("Your Collection")
-                .font(.title3)
-                .astralTitleStyle(tokens: tokens)
-                .foregroundColor(tokens.primaryText)
-                .accessibilityAddTraits(.isHeader)
+            if showsGridToggle {
+                HStack(spacing: tokens.spacingSmall) {
+                    Text("Your Collection")
+                        .font(.title3)
+                        .astralTitleStyle(tokens: tokens)
+                        .foregroundColor(tokens.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Spacer(minLength: tokens.spacingSmall)
+
+                    Button {
+                        isGridViewEnabled.toggle()
+                    } label: {
+                        Image(systemName: isGridViewEnabled ? "list.bullet" : "square.grid.2x2")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(tokens.primaryText)
+                            .frame(width: 44, height: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                    .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                    .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                            .accessibilityHidden(true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isGridViewEnabled ? "Switch to list view" : "Switch to grid view")
+                    .accessibilityHint("Changes how your collection is laid out")
+                }
+            } else {
+                Text("Your Collection")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+            }
 
             if filteredEntries.isEmpty {
                 Text(catalog.isMock
@@ -251,6 +327,12 @@ struct LibraryView: View {
                     .padding(tokens.spacingMedium)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .astralCardChrome(tokens: tokens)
+            } else if usesLibraryGrid {
+                LazyVGrid(columns: libraryGridColumns, spacing: tokens.spacingMedium) {
+                    ForEach(filteredEntries, id: \.id) { entry in
+                        libraryEntryGridCard(entry)
+                    }
+                }
             } else {
                 LazyVStack(spacing: tokens.spacingSmall) {
                     ForEach(filteredEntries, id: \.id) { entry in
@@ -259,6 +341,53 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    private func libraryEntryGridCard(_ entry: LibraryEntryItem) -> some View {
+        Button {
+            openEntry(entry)
+        } label: {
+            VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+                AstralArtworkView(
+                    url: entry.artworkURL,
+                    accentHex: entry.accentHex,
+                    fallbackSystemImage: systemImage(for: entry.kind),
+                    isCircular: entry.kind == .artist,
+                    cornerRadius: tokens.cardCornerRadius,
+                    iconFontSize: 28,
+                    showsHairline: tokens.showsCardHairline
+                )
+                .aspectRatio(1, contentMode: .fit)
+
+                Text(entry.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(tokens.primaryText)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: 4) {
+                    if entry.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundColor(tokens.accent)
+                            .accessibilityHidden(true)
+                    }
+
+                    Text(entry.subtitle)
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText)
+                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(entry.title), \(entry.subtitle)\(entry.isPinned ? ", Pinned" : "")"
+        )
+        .accessibilityHint("Opens \(entry.title)")
     }
 
     private func libraryEntryRow(_ entry: LibraryEntryItem) -> some View {
@@ -369,6 +498,8 @@ struct LibraryView: View {
     @ViewBuilder
     private var mockDataFooter: some View {
         if catalog.isMock {
+            let capsFooterWidth = tabletMetrics.usesTabletPageAdaptations
+                && !(usesLibraryGrid && !filteredEntries.isEmpty)
             HStack(spacing: tokens.spacingSmall) {
                 Image(systemName: "tray.full")
                     .font(.caption)
@@ -381,6 +512,14 @@ struct LibraryView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, tokens.spacingSmall)
+            .frame(
+                maxWidth: capsFooterWidth ? .infinity : nil,
+                alignment: .leading
+            )
+            .tabletCappedWidth(
+                TabletWindowMetrics.maxPageWidth,
+                enabled: capsFooterWidth
+            )
             .accessibilityElement(children: .combine)
         }
     }

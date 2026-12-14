@@ -29,21 +29,41 @@ struct MainShellView: View {
     }
 
     var body: some View {
-        Group {
-            if lookStore.tokens.usesFloatingGlassChrome {
-                squaredShellView
-            } else {
-                standardTabShellView
+        TabletWindowMetricsReader { metrics in
+            let useTabletShell = metrics.usesTabletShell(for: lookStore.activeLook)
+            Group {
+                if useTabletShell {
+                    TabletShellView(metrics: metrics) { route in
+                        destinationView(for: route)
+                            .astralDarkNavigationBar()
+                    }
+                } else {
+                    phoneShellView
+                }
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            PlaybackErrorBanner()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                PlaybackErrorBanner()
+            }
+            .onChange(of: useTabletShell) { isTablet in
+                if !isTablet && lookStore.tokens.usesFloatingGlassChrome {
+                    squaredStage = router.isNowPlayingPresented ? .expanded : .collapsed
+                }
+            }
         }
         .onChange(of: lookStore.activeLook) { _ in
             if squaredStage != .collapsed {
                 squaredStage = .collapsed
                 router.isNowPlayingPresented = false
             }
+        }
+    }
+
+    @ViewBuilder
+    private var phoneShellView: some View {
+        if lookStore.tokens.usesFloatingGlassChrome {
+            squaredShellView
+        } else {
+            standardTabShellView
         }
     }
 
