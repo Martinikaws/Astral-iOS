@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -74,6 +75,7 @@ struct SettingsView: View {
 
             Button(role: .destructive) {
                 playback.stopAndClear()
+                library.clearAll()
                 router.reset()
                 session.signOut()
             } label: {

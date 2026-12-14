@@ -51,6 +51,42 @@ struct QueueEntryItem: Identifiable, Equatable {
     let track: TrackItem
 }
 
+/// Per-track saved/liked status synchronized with Core (`isTrackLiked` / `setTrackLiked`).
+enum TrackLikeStatus: Equatable {
+    case unknown
+    case checking
+    case liked
+    case notLiked
+    case updating(targetLiked: Bool, previousLiked: Bool?)
+    case unconfirmed(attemptedLiked: Bool)
+}
+
+/// Dismissible confirmation or error notice shown after a track like/unlike action.
+struct LibraryFeedbackBanner: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case confirmed
+        case error
+        case unconfirmed(track: TrackItem)
+    }
+
+    let id: UUID
+    let kind: Kind
+    let message: String
+    let requiresSignIn: Bool
+
+    init(
+        id: UUID = UUID(),
+        kind: Kind,
+        message: String,
+        requiresSignIn: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.message = message
+        self.requiresSignIn = requiresSignIn
+    }
+}
+
 @MainActor
 final class PlaybackStore: ObservableObject {
     @Published var currentTrack: TrackItem?
@@ -58,6 +94,8 @@ final class PlaybackStore: ObservableObject {
     @Published var isShuffled: Bool = false
     @Published var repeatMode: RepeatMode = .off
     @Published var likedTrackIDs: Set<String>
+    @Published private(set) var trackLikeStates: [String: TrackLikeStatus] = [:]
+    @Published var libraryFeedback: LibraryFeedbackBanner?
     @Published var currentTimeSeconds: Double = 0
     @Published var queue: [TrackItem]
     @Published private(set) var currentQueueIndex: Int?
@@ -70,11 +108,18 @@ final class PlaybackStore: ObservableObject {
     @Published private(set) var liveDurationSeconds: Double = 0
     @Published var errorMessage: String?
 
+    /// Invoked after Core confirms a like/unlike mutation or membership refresh so `LibraryStore`
+    /// can keep its Liked Songs page list in sync.
+    var onConfirmedTrackLikeChange: (@MainActor (TrackItem, Bool) -> Void)?
+
     let registry: CatalogRegistry
 
     private var core: AstralCoreService?
     private var coreObservation: AnyCancellable?
     private var seekTask: Task<Void, Never>?
+    private var likeTasks: [String: Task<Void, Never>] = [:]
+    private var likeTaskTokens: [String: Int] = [:]
+    private var feedbackDismissTask: Task<Void, Never>?
     private var seekHoldUntil: Date = .distantPast
     private var observedRevision: Int?
     private var lastSeenCoreError: String?
@@ -121,11 +166,25 @@ final class PlaybackStore: ObservableObject {
     /// TODO: expose shuffle/repeat in the core, then drop this flag.
     var supportsShuffleRepeat: Bool { !isLive }
 
+    /// Whether the active provider supports reading/writing track likes (`libraryCapabilities.canWriteTrackLikes`).
+    /// Release builds without a core never expose local sample likes.
+    var canToggleTrackLikes: Bool {
+        if let core {
+            return core.libraryCapabilities.canWriteTrackLikes
+        }
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     func attach(core newCore: AstralCoreService?) {
         if core === newCore { return }
         coreObservation = nil
         seekTask?.cancel()
         seekTask = nil
+        cancelLikeTasks()
         core = newCore
         observedRevision = nil
         resetPlaybackState()
@@ -138,6 +197,16 @@ final class PlaybackStore: ObservableObject {
             }
         }
         syncFromCore()
+    }
+
+    private func cancelLikeTasks() {
+        for task in likeTasks.values {
+            task.cancel()
+        }
+        likeTasks.removeAll()
+        likeTaskTokens.removeAll()
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = nil
     }
 
     private func resetPlaybackState() {
@@ -153,9 +222,12 @@ final class PlaybackStore: ObservableObject {
     }
 
     private func clearSessionState() {
+        cancelLikeTasks()
         recentlyPlayed = []
         likedTrackIDs = []
+        trackLikeStates = [:]
         likedTrackCache = [:]
+        libraryFeedback = nil
         savedEpisodeIDs = []
         errorMessage = nil
         lastSeenCoreError = nil
@@ -173,7 +245,13 @@ final class PlaybackStore: ObservableObject {
 
     func dismissError() {
         errorMessage = nil
-        lastSeenCoreError = core?.lastPlaybackError
+        lastSeenCoreError = core?.playbackFailure?.uiDisplayMessage ?? core?.lastPlaybackError
+    }
+
+    func dismissLibraryFeedback() {
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = nil
+        libraryFeedback = nil
     }
 
     private func syncFromCore() {
@@ -197,6 +275,9 @@ final class PlaybackStore: ObservableObject {
         let newCurrent = core.queue.current.map { TrackItem($0.song) }
         if newCurrent != currentTrack {
             currentTrack = newCurrent
+            if let newCurrent, !newCurrent.isPodcastEpisode {
+                ensureLikeStatusLoaded(for: newCurrent)
+            }
         }
 
         if let snapshot: PlaybackSnapshot = core.playback {
@@ -226,7 +307,7 @@ final class PlaybackStore: ObservableObject {
             }
         }
 
-        let coreError = core.lastPlaybackError
+        let coreError = core.playbackFailure?.uiDisplayMessage ?? core.lastPlaybackError
         if coreError != lastSeenCoreError {
             lastSeenCoreError = coreError
             if let coreError, !coreError.isEmpty {
@@ -244,11 +325,9 @@ final class PlaybackStore: ObservableObject {
     }
 
     private func report(_ error: Error) {
-        if error is CancellationError { return }
-        let message = (error as? PlaybackFailure)?.errorDescription
-            ?? core?.lastPlaybackError
-            ?? "Playback failed. Try again."
-        lastSeenCoreError = core?.lastPlaybackError
+        guard let failure = CoreProviderFailure.from(error) else { return }
+        let message = failure.uiDisplayMessage
+        lastSeenCoreError = core?.playbackFailure?.uiDisplayMessage ?? core?.lastPlaybackError
         errorMessage = message
     }
 
@@ -271,7 +350,17 @@ final class PlaybackStore: ObservableObject {
 
     var isCurrentTrackLiked: Bool {
         guard let currentTrack else { return false }
-        return likedTrackIDs.contains(currentTrack.id)
+        return isLiked(currentTrack)
+    }
+
+    var isCurrentTrackLikeInProgress: Bool {
+        guard let currentTrack else { return false }
+        return isLikeInProgress(currentTrack)
+    }
+
+    var isCurrentTrackLikeUnconfirmed: Bool {
+        guard let currentTrack else { return false }
+        return isLikeUnconfirmed(currentTrack)
     }
 
     var isCurrentItemPodcast: Bool {
@@ -542,19 +631,299 @@ final class PlaybackStore: ObservableObject {
         repeatMode = repeatMode.next()
     }
 
-    // MARK: - Likes and podcast extras (local only)
+    // MARK: - Likes (Core-backed in live mode; local only in DEBUG preview)
+
+    func likeStatus(for track: TrackItem) -> TrackLikeStatus {
+        guard isLive else {
+            return likedTrackIDs.contains(track.id) ? .liked : .notLiked
+        }
+        if let state = trackLikeStates[track.id] {
+            return state
+        }
+        return likedTrackIDs.contains(track.id) ? .liked : .unknown
+    }
 
     func isLiked(_ track: TrackItem) -> Bool {
-        likedTrackIDs.contains(track.id)
+        guard isLive else {
+            return likedTrackIDs.contains(track.id)
+        }
+        switch trackLikeStates[track.id] {
+        case .liked:
+            return true
+        case .updating(_, let previousLiked):
+            return previousLiked ?? likedTrackIDs.contains(track.id)
+        case .notLiked:
+            return false
+        case .unknown, .checking, .unconfirmed, .none:
+            return likedTrackIDs.contains(track.id)
+        }
+    }
+
+    func isLikeInProgress(_ track: TrackItem) -> Bool {
+        switch likeStatus(for: track) {
+        case .checking, .updating:
+            return true
+        case .unknown, .liked, .notLiked, .unconfirmed:
+            return false
+        }
+    }
+
+    func isLikeUnconfirmed(_ track: TrackItem) -> Bool {
+        if case .unconfirmed = likeStatus(for: track) {
+            return true
+        }
+        return false
+    }
+
+    /// Records tracks loaded from `core.likedTracks(...)` as known liked without extra membership calls.
+    func recordKnownLikedTracks(_ tracks: [TrackItem]) {
+        guard isLive else { return }
+        for track in tracks {
+            likedTrackIDs.insert(track.id)
+            likedTrackCache[track.id] = track
+            switch trackLikeStates[track.id] {
+            case .updating, .unconfirmed:
+                break
+            case .unknown, .checking, .liked, .notLiked, .none:
+                trackLikeStates[track.id] = .liked
+            }
+        }
+    }
+
+    /// Reads current provider membership once if unknown (silent on failure).
+    func ensureLikeStatusLoaded(for track: TrackItem) {
+        guard let core, core.libraryCapabilities.canWriteTrackLikes, !track.isPodcastEpisode else { return }
+        guard likeTasks[track.id] == nil else { return }
+        switch trackLikeStates[track.id] {
+        case .none, .unknown:
+            break
+        case .checking, .liked, .notLiked, .updating, .unconfirmed:
+            return
+        }
+        refreshLikeStatus(for: track, announceResult: false)
+    }
+
+    /// Explicitly re-reads track membership from the provider (`isTrackLiked`), required to recover
+    /// from `.libraryChangeUnconfirmed` before offering another write.
+    func refreshLikeStatus(for track: TrackItem, announceResult: Bool = true) {
+        guard let core, core.libraryCapabilities.canWriteTrackLikes, !track.isPodcastEpisode else { return }
+
+        let previousStatus = trackLikeStates[track.id] ?? (likedTrackIDs.contains(track.id) ? .liked : .unknown)
+        likeTasks[track.id]?.cancel()
+        likeTaskTokens[track.id, default: 0] &+= 1
+        let token = likeTaskTokens[track.id, default: 0]
+        trackLikeStates[track.id] = .checking
+
+        let task = Task { @MainActor [weak self, weak core] in
+            guard let self, let core else { return }
+            defer {
+                if self.core === core, self.likeTaskTokens[track.id] == token {
+                    self.likeTasks[track.id] = nil
+                }
+            }
+            do {
+                let isLiked = try await core.isTrackLiked(track.id)
+                guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+                self.commitConfirmedLikeState(isLiked, for: track)
+                if announceResult {
+                    self.presentLibraryFeedback(
+                        LibraryFeedbackBanner(
+                            kind: .confirmed,
+                            message: isLiked
+                                ? "\"\(track.title)\" is in Liked Songs."
+                                : "\"\(track.title)\" is not in Liked Songs."
+                        ),
+                        autoDismiss: true
+                    )
+                }
+            } catch {
+                guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+                self.trackLikeStates[track.id] = previousStatus
+                guard let failure = CoreProviderFailure.from(error) else { return }
+                if announceResult {
+                    let bannerKind: LibraryFeedbackBanner.Kind
+                    if case .unconfirmed = previousStatus {
+                        bannerKind = .unconfirmed(track: track)
+                    } else {
+                        bannerKind = .error
+                    }
+                    self.presentLibraryFeedback(
+                        LibraryFeedbackBanner(
+                            kind: bannerKind,
+                            message: failure.uiDisplayMessage,
+                            requiresSignIn: failure.uiAction == .signIn
+                        ),
+                        autoDismiss: false
+                    )
+                }
+            }
+        }
+        likeTasks[track.id] = task
     }
 
     func toggleLike(_ track: TrackItem) {
-        if likedTrackIDs.contains(track.id) {
-            likedTrackIDs.remove(track.id)
-            likedTrackCache[track.id] = nil
-        } else {
+        guard let core else {
+            #if DEBUG
+            let nextLiked: Bool
+            if likedTrackIDs.contains(track.id) {
+                likedTrackIDs.remove(track.id)
+                likedTrackCache[track.id] = nil
+                nextLiked = false
+            } else {
+                likedTrackIDs.insert(track.id)
+                likedTrackCache[track.id] = track
+                nextLiked = true
+            }
+            presentLibraryFeedback(
+                LibraryFeedbackBanner(
+                    kind: .confirmed,
+                    message: nextLiked
+                        ? "Added \"\(track.title)\" to Liked Songs."
+                        : "Removed \"\(track.title)\" from Liked Songs."
+                ),
+                autoDismiss: true
+            )
+            #endif
+            return
+        }
+
+        guard !isAdPlaying else { return }
+        guard core.libraryCapabilities.canWriteTrackLikes else {
+            presentLibraryFeedback(
+                LibraryFeedbackBanner(
+                    kind: .error,
+                    message: "Saving liked songs is not supported for this provider yet."
+                ),
+                autoDismiss: false
+            )
+            return
+        }
+
+        let currentStatus = likeStatus(for: track)
+        switch currentStatus {
+        case .checking, .updating:
+            return
+        case .unconfirmed:
+            // Per Core API: after `.libraryChangeUnconfirmed`, read membership again before writing.
+            refreshLikeStatus(for: track, announceResult: true)
+            return
+        case .unknown, .liked, .notLiked:
+            break
+        }
+
+        likeTasks[track.id]?.cancel()
+        likeTaskTokens[track.id, default: 0] &+= 1
+        let token = likeTaskTokens[track.id, default: 0]
+        let task = Task { @MainActor [weak self, weak core] in
+            guard let self, let core else { return }
+            defer {
+                if self.core === core, self.likeTaskTokens[track.id] == token {
+                    self.likeTasks[track.id] = nil
+                }
+            }
+
+            var attemptedDesired: Bool = true
+            do {
+                let currentlyLiked: Bool
+                switch currentStatus {
+                case .liked:
+                    currentlyLiked = true
+                case .notLiked:
+                    currentlyLiked = false
+                case .unknown, .checking, .updating, .unconfirmed:
+                    self.trackLikeStates[track.id] = .checking
+                    currentlyLiked = try await core.isTrackLiked(track.id)
+                    guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+                }
+
+                let desiredLiked = !currentlyLiked
+                attemptedDesired = desiredLiked
+                self.trackLikeStates[track.id] = .updating(
+                    targetLiked: desiredLiked,
+                    previousLiked: currentlyLiked
+                )
+
+                try await core.setTrackLiked(desiredLiked, trackURI: track.id)
+                guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+
+                self.commitConfirmedLikeState(desiredLiked, for: track)
+                self.presentLibraryFeedback(
+                    LibraryFeedbackBanner(
+                        kind: .confirmed,
+                        message: desiredLiked
+                            ? "Added \"\(track.title)\" to Liked Songs."
+                            : "Removed \"\(track.title)\" from Liked Songs."
+                    ),
+                    autoDismiss: true
+                )
+            } catch {
+                guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+                guard let failure = CoreProviderFailure.from(error) else {
+                    self.trackLikeStates[track.id] = currentStatus
+                    return
+                }
+                switch failure.uiAction {
+                case .refreshMembership:
+                    self.trackLikeStates[track.id] = .unconfirmed(attemptedLiked: attemptedDesired)
+                    self.presentLibraryFeedback(
+                        LibraryFeedbackBanner(
+                            kind: .unconfirmed(track: track),
+                            message: failure.uiDisplayMessage
+                        ),
+                        autoDismiss: false
+                    )
+                case .signIn:
+                    self.trackLikeStates[track.id] = currentStatus
+                    self.presentLibraryFeedback(
+                        LibraryFeedbackBanner(
+                            kind: .error,
+                            message: failure.uiDisplayMessage,
+                            requiresSignIn: true
+                        ),
+                        autoDismiss: false
+                    )
+                case .unsupported, .retry:
+                    self.trackLikeStates[track.id] = currentStatus
+                    self.presentLibraryFeedback(
+                        LibraryFeedbackBanner(
+                            kind: .error,
+                            message: failure.uiDisplayMessage
+                        ),
+                        autoDismiss: false
+                    )
+                }
+            }
+        }
+        likeTasks[track.id] = task
+    }
+
+    private func commitConfirmedLikeState(_ liked: Bool, for track: TrackItem) {
+        trackLikeStates[track.id] = liked ? .liked : .notLiked
+        if liked {
             likedTrackIDs.insert(track.id)
             likedTrackCache[track.id] = track
+        } else {
+            likedTrackIDs.remove(track.id)
+            likedTrackCache[track.id] = nil
+        }
+        onConfirmedTrackLikeChange?(track, liked)
+    }
+
+    private func presentLibraryFeedback(_ banner: LibraryFeedbackBanner, autoDismiss: Bool) {
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = nil
+        libraryFeedback = banner
+        guard autoDismiss else { return }
+        let bannerID = banner.id
+        feedbackDismissTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 3_500_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.libraryFeedback?.id == bannerID else { return }
+            self.libraryFeedback = nil
+            self.feedbackDismissTask = nil
         }
     }
 

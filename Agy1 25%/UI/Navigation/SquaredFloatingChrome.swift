@@ -839,20 +839,50 @@ struct SquaredPlayerOverlayView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isSaved ? "Remove from Saved Episodes" : "Save Episode")
                 .accessibilityHint("Toggles saved status for \(track.title)")
-            } else {
+            } else if playback.canToggleTrackLikes {
+                let inProgress = playback.isCurrentTrackLikeInProgress
+                let unconfirmed = playback.isCurrentTrackLikeUnconfirmed
+
                 Button {
                     playback.toggleLikeCurrentTrack()
                 } label: {
-                    Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(playback.isCurrentTrackLiked ? liftedAccent : tokens.secondaryText)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityHidden(true)
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(liftedAccent)
+                        } else if unconfirmed {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(liftedAccent)
+                        } else {
+                            Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(playback.isCurrentTrackLiked ? liftedAccent : tokens.secondaryText)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-                .accessibilityHint("Toggles liked status for \(track.title)")
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    inProgress
+                        ? "Updating Liked Songs"
+                        : (unconfirmed
+                            ? "Refresh liked status for \(track.title)"
+                            : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"))
+                )
+                .accessibilityHint(
+                    playback.isAdPlaying
+                        ? "Disabled during an ad"
+                        : (unconfirmed
+                            ? "Checks your library to confirm whether \(track.title) is liked"
+                            : "Toggles liked status for \(track.title)")
+                )
             }
         }
         .contentShape(Rectangle())
@@ -1234,19 +1264,51 @@ struct SquaredPlayerOverlayView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                playback.toggleLikeCurrentTrack()
-            } label: {
-                Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(playback.isCurrentTrackLiked ? liftedAccent : tokens.secondaryText)
+            if playback.canToggleTrackLikes {
+                let inProgress = playback.isCurrentTrackLikeInProgress
+                let unconfirmed = playback.isCurrentTrackLikeUnconfirmed
+
+                Button {
+                    playback.toggleLikeCurrentTrack()
+                } label: {
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(liftedAccent)
+                        } else if unconfirmed {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(liftedAccent)
+                        } else {
+                            Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(playback.isCurrentTrackLiked ? liftedAccent : tokens.secondaryText)
+                        }
+                    }
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    inProgress
+                        ? "Updating Liked Songs"
+                        : (unconfirmed
+                            ? "Refresh liked status for \(track.title)"
+                            : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"))
+                )
+                .accessibilityHint(
+                    playback.isAdPlaying
+                        ? "Disabled during an ad"
+                        : (unconfirmed
+                            ? "Checks your library to confirm whether \(track.title) is liked"
+                            : "Toggles liked status for \(track.title)")
+                )
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            .accessibilityHint("Toggles liked status for \(track.title)")
         }
     }
 

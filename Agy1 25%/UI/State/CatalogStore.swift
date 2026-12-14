@@ -177,16 +177,15 @@ final class CatalogStore: ObservableObject {
 
     /// Maps the request's own error to a credential-free message.
     func message(for error: Error) -> String {
-        switch error {
-        case let known as CatalogStoreError: return known.errorDescription ?? "Something went wrong."
-        case let known as CatalogFailure: return known.errorDescription ?? "Could not reach the music service."
-        case let known as PageChannel.Failure: return known.errorDescription ?? "Could not reach the music service."
-        case let known as URLError where known.code == .notConnectedToInternet:
-            return "You are offline. Check your connection and try again."
-        case let known as URLError where known.code == .timedOut:
-            return "The connection timed out. Try again."
-        default: return "Could not reach the music service. Try again."
+        if let known = error as? CatalogStoreError {
+            return known.errorDescription ?? "Something went wrong."
         }
+        if let failure = CoreProviderFailure.from(error),
+           let description = failure.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+        return "Could not reach the music service. Try again."
     }
 
     // MARK: - Collections

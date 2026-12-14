@@ -188,44 +188,70 @@ struct TabletBasicMiniPlayerView: View {
         .accessibilityHint("Opens the full player")
     }
 
+    @ViewBuilder
     private func saveOrLikeButton(for track: TrackItem) -> some View {
         let isPodcast = track.isPodcastEpisode
-        let isSavedOrLiked = isPodcast ? playback.isEpisodeSaved(track) : playback.isLiked(track)
-        let symbolName: String = {
-            if isPodcast {
-                return isSavedOrLiked ? "star.fill" : "star"
-            } else {
-                return isSavedOrLiked ? "heart.fill" : "heart"
-            }
-        }()
+        if isPodcast || playback.canToggleTrackLikes {
+            let isSavedOrLiked = isPodcast ? playback.isEpisodeSaved(track) : playback.isLiked(track)
+            let isInProgress = !isPodcast && playback.isLikeInProgress(track)
+            let isUnconfirmed = !isPodcast && playback.isLikeUnconfirmed(track)
+            let symbolName: String = {
+                if isPodcast {
+                    return isSavedOrLiked ? "star.fill" : "star"
+                } else if isUnconfirmed {
+                    return "arrow.clockwise.circle"
+                } else {
+                    return isSavedOrLiked ? "heart.fill" : "heart"
+                }
+            }()
 
-        return Button {
-            if isPodcast {
-                playback.toggleSaveEpisode(track)
-            } else {
-                playback.toggleLike(track)
-            }
-        } label: {
-            Image(systemName: symbolName)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(isSavedOrLiked ? tokens.accent : tokens.secondaryText)
+            Button {
+                if isPodcast {
+                    playback.toggleSaveEpisode(track)
+                } else {
+                    playback.toggleLike(track)
+                }
+            } label: {
+                Group {
+                    if isInProgress {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .tint(tokens.accent)
+                    } else {
+                        Image(systemName: symbolName)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(
+                                (isSavedOrLiked || isUnconfirmed) ? tokens.accent : tokens.secondaryText
+                            )
+                    }
+                }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .disabled(playback.isAdPlaying || isInProgress)
+            .opacity(playback.isAdPlaying ? 0.4 : 1)
+            .accessibilityLabel(
+                isPodcast
+                    ? (isSavedOrLiked ? "Remove saved episode" : "Save episode")
+                    : (isInProgress
+                        ? "Updating Liked Songs"
+                        : (isUnconfirmed
+                            ? "Refresh liked status"
+                            : (isSavedOrLiked ? "Unlike track" : "Like track")))
+            )
+            .accessibilityHint(
+                playback.isAdPlaying
+                    ? "Disabled during an ad"
+                    : (isPodcast
+                        ? "Toggles whether this episode is saved"
+                        : (isUnconfirmed
+                            ? "Checks your library to confirm whether this track is liked"
+                            : "Toggles whether this track is liked"))
+            )
         }
-        .buttonStyle(.plain)
-        .disabled(playback.isAdPlaying)
-        .opacity(playback.isAdPlaying ? 0.4 : 1)
-        .accessibilityLabel(
-            isPodcast
-                ? (isSavedOrLiked ? "Remove saved episode" : "Save episode")
-                : (isSavedOrLiked ? "Unlike track" : "Like track")
-        )
-        .accessibilityHint(
-            playback.isAdPlaying
-                ? "Disabled during an ad"
-                : (isPodcast ? "Toggles whether this episode is saved" : "Toggles whether this track is liked")
-        )
     }
 
     private var playPauseButton: some View {

@@ -28,6 +28,8 @@ struct TrackRowView: View {
     var body: some View {
         let isPodcast = track.isPodcastEpisode
         let isLiked = playback.isLiked(track)
+        let isLikeInProgress = playback.isLikeInProgress(track)
+        let isLikeUnconfirmed = playback.isLikeUnconfirmed(track)
         let isSaved = playback.isEpisodeSaved(track)
 
         HStack(spacing: tokens.spacingMedium) {
@@ -122,24 +124,46 @@ struct TrackRowView: View {
                 )
                 .accessibilityHint("Toggles saved status for \(track.title)")
                 .accessibilityAddTraits(isSaved ? .isSelected : [])
-            } else {
+            } else if playback.canToggleTrackLikes {
                 Button {
                     playback.toggleLike(track)
                 } label: {
-                    Image(systemName: isLiked ? "heart.fill" : "heart")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundColor(isLiked ? tokens.accent : tokens.secondaryText)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityHidden(true)
+                    Group {
+                        if isLikeInProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(tokens.accent)
+                        } else if isLikeUnconfirmed {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(tokens.accent)
+                        } else {
+                            Image(systemName: isLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(isLiked ? tokens.accent : tokens.secondaryText)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
+                .disabled(isLikeInProgress)
                 .accessibilityLabel(
-                    isLiked
-                        ? "Remove \(track.title) from Liked Songs"
-                        : "Add \(track.title) to Liked Songs"
+                    isLikeInProgress
+                        ? "Updating Liked Songs for \(track.title)"
+                        : (isLikeUnconfirmed
+                            ? "Refresh liked status for \(track.title)"
+                            : (isLiked
+                                ? "Remove \(track.title) from Liked Songs"
+                                : "Add \(track.title) to Liked Songs"))
                 )
-                .accessibilityHint("Toggles like status for \(track.title)")
+                .accessibilityHint(
+                    isLikeUnconfirmed
+                        ? "Checks your library to confirm whether \(track.title) is liked"
+                        : "Toggles like status for \(track.title)"
+                )
                 .accessibilityAddTraits(isLiked ? .isSelected : [])
             }
         }
@@ -169,15 +193,20 @@ struct TrackRowView: View {
                         systemImage: isSaved ? "star.slash" : "star"
                     )
                 }
-            } else {
+            } else if playback.canToggleTrackLikes {
                 Button {
                     playback.toggleLike(track)
                 } label: {
                     Label(
-                        isLiked ? "Remove from Liked Songs" : "Add to Liked Songs",
-                        systemImage: isLiked ? "heart.slash" : "heart"
+                        isLikeUnconfirmed
+                            ? "Refresh Liked Status"
+                            : (isLiked ? "Remove from Liked Songs" : "Add to Liked Songs"),
+                        systemImage: isLikeUnconfirmed
+                            ? "arrow.clockwise.circle"
+                            : (isLiked ? "heart.slash" : "heart")
                     )
                 }
+                .disabled(isLikeInProgress)
             }
         }
     }

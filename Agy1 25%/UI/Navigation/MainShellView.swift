@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 struct MainShellView: View {
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
@@ -42,7 +43,10 @@ struct MainShellView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                PlaybackErrorBanner()
+                VStack(spacing: 0) {
+                    PlaybackErrorBanner()
+                    LibraryFeedbackBannerView(onSignIn: { session.returnToSignIn() })
+                }
             }
             .onChange(of: useTabletShell) { isTablet in
                 if !isTablet && lookStore.tokens.usesFloatingGlassChrome {
@@ -223,28 +227,50 @@ struct MainShellView: View {
                 artworkURL: artworkURL
             )
         case .likedSongs:
-            SimpleDestinationView(
-                title: "Liked Songs",
-                subtitle: "Songs you have hearted in Astral",
-                tracks: playback.likedTracks,
-                accentHex: 0x3B5998
-            )
+            LikedSongsView()
         case .downloads:
             SimpleDestinationView(
                 title: "Downloads",
-                subtitle: catalog.isMock ? "Offline sample tracks" : "Offline playback is not available yet",
-                tracks: catalog.isMock ? Array(MockCatalog.tracks.prefix(3)) : [],
+                subtitle: downloadsSubtitle,
+                tracks: downloadsTracks,
                 accentHex: 0x1F6F54
             )
         case .recentlyPlayed:
             SimpleDestinationView(
                 title: "Recently Played",
                 subtitle: "Played in this session",
-                tracks: catalog.isMock ? MockCatalog.tracks : playback.recentlyPlayed,
+                tracks: recentlyPlayedTracks,
                 accentHex: 0x4A3F6B
             )
         case .settings:
             SettingsView()
         }
+    }
+
+    private var downloadsSubtitle: String {
+        #if DEBUG
+        if catalog.isMock {
+            return "Offline sample tracks"
+        }
+        #endif
+        return "Offline playback is not available yet"
+    }
+
+    private var downloadsTracks: [TrackItem] {
+        #if DEBUG
+        if catalog.isMock {
+            return Array(MockCatalog.tracks.prefix(3))
+        }
+        #endif
+        return []
+    }
+
+    private var recentlyPlayedTracks: [TrackItem] {
+        #if DEBUG
+        if catalog.isMock {
+            return MockCatalog.tracks
+        }
+        #endif
+        return playback.recentlyPlayed
     }
 }

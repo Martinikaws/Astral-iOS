@@ -1,12 +1,23 @@
 // Unbuilt: not yet compiled with Xcode / swiftc on macOS.
+//
+// Library tab wired to `LibraryStore` (`AstralCoreService.libraryCollections(kind:offset:limit:)` and
+// `likedTracks(offset:limit:)`). Supports phone and iPad list/grid views, paging, pull-to-refresh,
+// and distinct loading, empty, unsupported, sign-in, and retry states. No sample entries in Release builds.
 
 import Foundation
 import SwiftUI
 
+private struct LibraryCollectionLoadKey: Equatable {
+    let filter: LibraryFilter
+    let generation: Int
+    let signInState: AstralCoreService.SignInState
+}
+
 @MainActor
 struct LibraryView: View {
     @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -39,23 +50,49 @@ struct LibraryView: View {
         )
     }
 
-    // The core cannot read the provider library yet, so live mode has no library entries.
-    // TODO: bind to a library read once Core exposes one.
-    private var libraryEntries: [LibraryEntryItem] {
-        catalog.isMock ? MockCatalog.libraryEntries : []
+    private var activeFeed: LibraryStore.CollectionFeedState {
+        library.collectionFeed(for: selectedFilter)
     }
 
-    private var filteredEntries: [LibraryEntryItem] {
-        switch selectedFilter {
-        case .all:
-            return libraryEntries
-        case .playlists:
-            return libraryEntries.filter { $0.kind == .playlist }
-        case .artists:
-            return libraryEntries.filter { $0.kind == .artist }
-        case .albums:
-            return libraryEntries.filter { $0.kind == .album }
+    private var displayedEntries: [LibraryEntryItem] {
+        #if DEBUG
+        if library.isMock {
+            switch selectedFilter {
+            case .all:
+                return MockCatalog.libraryEntries
+            case .playlists:
+                return MockCatalog.libraryEntries.filter { $0.kind == .playlist }
+            case .artists:
+                return MockCatalog.libraryEntries.filter { $0.kind == .artist }
+            case .albums:
+                return MockCatalog.libraryEntries.filter { $0.kind == .album }
+            }
         }
+        #endif
+        return activeFeed.items
+    }
+
+    private var collectionLoadKey: LibraryCollectionLoadKey {
+        LibraryCollectionLoadKey(
+            filter: selectedFilter,
+            generation: library.attachGeneration,
+            signInState: library.signInState
+        )
+    }
+
+    private var likedSongsSubtitle: String {
+        #if DEBUG
+        if library.isMock {
+            return "Sample tracks you have hearted"
+        }
+        #endif
+        if !library.canReadLibrary {
+            return "Not supported for \(library.providerName) yet"
+        }
+        if let count = library.likedSongsFeed.totalCount {
+            return count == 1 ? "1 saved song" : "\(count) saved songs"
+        }
+        return "Saved tracks on \(library.providerName)"
     }
 
     var body: some View {
@@ -91,10 +128,12 @@ struct LibraryView: View {
                             libraryEntriesSection
                                 .tabletCappedWidth(
                                     TabletWindowMetrics.maxPageWidth,
-                                    enabled: tabletMetrics.usesTabletPageAdaptations && !(usesLibraryGrid && !filteredEntries.isEmpty)
+                                    enabled: tabletMetrics.usesTabletPageAdaptations && !(usesLibraryGrid && !displayedEntries.isEmpty)
                                 )
 
+                            #if DEBUG
                             mockDataFooter
+                            #endif
                         }
                         .padding(.horizontal, tokens.spacingMedium)
                         .padding(.top, tokens.spacingSmall)
@@ -102,6 +141,9 @@ struct LibraryView: View {
                     }
                 }
                 .coordinateSpace(name: "libraryTabletScroll")
+                .refreshable {
+                    await library.refreshCollections(filter: selectedFilter)
+                }
                 .onChange(of: router.libraryScrollToTopToken) { token in
                     guard token != 0 else { return }
                     if reduceMotion {
@@ -129,6 +171,9 @@ struct LibraryView: View {
                 .accessibilityLabel("Settings")
                 .accessibilityHint("Opens Astral settings")
             }
+        }
+        .task(id: collectionLoadKey) {
+            library.loadCollectionsIfNeeded(filter: selectedFilter)
         }
     }
 
@@ -184,7 +229,7 @@ struct LibraryView: View {
             VStack(spacing: 0) {
                 quickLinkRow(
                     title: "Liked Songs",
-                    subtitle: "Tracks you have hearted",
+                    subtitle: likedSongsSubtitle,
                     systemImage: "heart.fill",
                     accentColor: Color(hex: 0x4A6FA5)
                 ) {
@@ -277,70 +322,378 @@ struct LibraryView: View {
 
     private var libraryEntriesSection: some View {
         VStack(alignment: .leading, spacing: tokens.spacingSmall) {
-            if showsGridToggle {
-                HStack(spacing: tokens.spacingSmall) {
-                    Text("Your Collection")
-                        .font(.title3)
-                        .astralTitleStyle(tokens: tokens)
-                        .foregroundColor(tokens.primaryText)
-                        .accessibilityAddTraits(.isHeader)
+            sectionHeader
 
-                    Spacer(minLength: tokens.spacingSmall)
-
-                    Button {
-                        isGridViewEnabled.toggle()
-                    } label: {
-                        Image(systemName: isGridViewEnabled ? "list.bullet" : "square.grid.2x2")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(tokens.primaryText)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
-                                    .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
-                                    .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
-                            .accessibilityHidden(true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isGridViewEnabled ? "Switch to list view" : "Switch to grid view")
-                    .accessibilityHint("Changes how your collection is laid out")
-                }
+            #if DEBUG
+            if library.isMock {
+                mockEntriesContent
             } else {
-                Text("Your Collection")
-                    .font(.title3)
+                liveEntriesContent
+            }
+            #else
+            liveEntriesContent
+            #endif
+        }
+    }
+
+    private var sectionHeader: some View {
+        HStack(spacing: tokens.spacingSmall) {
+            Text("Your Collection")
+                .font(.title3)
+                .astralTitleStyle(tokens: tokens)
+                .foregroundColor(tokens.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: tokens.spacingSmall)
+
+            if !library.isMock && library.isFilterSupported(selectedFilter) {
+                Button {
+                    library.loadCollections(filter: selectedFilter, reset: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(tokens.primaryText)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .disabled(activeFeed.isLoadingInitial)
+                .opacity(activeFeed.isLoadingInitial ? 0.5 : 1.0)
+                .accessibilityLabel("Refresh collection")
+                .accessibilityHint("Reloads saved items from \(library.providerName)")
+            }
+
+            if showsGridToggle {
+                Button {
+                    isGridViewEnabled.toggle()
+                } label: {
+                    Image(systemName: isGridViewEnabled ? "list.bullet" : "square.grid.2x2")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(tokens.primaryText)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isGridViewEnabled ? "Switch to list view" : "Switch to grid view")
+                .accessibilityHint("Changes how your collection is laid out")
+            }
+        }
+    }
+
+    #if DEBUG
+    @ViewBuilder
+    private var mockEntriesContent: some View {
+        if displayedEntries.isEmpty {
+            stateCard(
+                systemImage: "tray",
+                title: "No Matching Sample Items",
+                message: "No sample library items match this filter.",
+                actionTitle: "Show All"
+            ) {
+                selectedFilter = .all
+            }
+        } else {
+            entriesCollectionLayout(entries: displayedEntries)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private var liveEntriesContent: some View {
+        let feed = activeFeed
+
+        if !library.canReadLibrary {
+            stateCard(
+                systemImage: "books.vertical",
+                title: "Library Not Supported for \(library.providerName)",
+                message: "Saved albums, playlists, and Liked Songs are not supported for \(library.providerName) in this version yet. You can still use Search and Recently Played.",
+                actionTitle: nil,
+                action: nil
+            )
+        } else if !library.isFilterSupported(selectedFilter) {
+            stateCard(
+                systemImage: "person.2.slash",
+                title: "Followed Artists Not Supported Yet",
+                message: "Saved playlists, albums, and Liked Songs are connected for \(library.providerName). Followed artists will be added in a future update.",
+                actionTitle: "Show All"
+            ) {
+                selectedFilter = .all
+            }
+        } else if feed.items.isEmpty,
+                  (library.signInState == .needsSignIn || feed.error?.uiAction == .signIn) {
+            stateCard(
+                systemImage: "person.crop.circle.badge.exclamationmark",
+                title: "Sign In Required",
+                message: feed.error?.uiDisplayMessage ?? "Sign in to \(library.providerName) again to view your saved library.",
+                actionTitle: "Sign In"
+            ) {
+                session.returnToSignIn()
+            }
+        } else if feed.items.isEmpty,
+                  let failure = feed.error,
+                  failure.uiAction == .unsupported {
+            stateCard(
+                systemImage: "books.vertical",
+                title: "Library Unavailable",
+                message: failure.uiDisplayMessage,
+                actionTitle: nil,
+                action: nil
+            )
+        } else if feed.items.isEmpty,
+                  (feed.isLoadingInitial || (!feed.hasLoadedInitial && feed.error == nil)) {
+            loadingCard(message: "Loading \(selectedFilter.title.lowercased()) from \(library.providerName)…")
+        } else if feed.items.isEmpty, let failure = feed.error {
+            stateCard(
+                systemImage: "exclamationmark.triangle.fill",
+                title: "Could Not Load Library",
+                message: failure.uiDisplayMessage,
+                actionTitle: "Try Again"
+            ) {
+                library.loadCollections(filter: selectedFilter, reset: true)
+            }
+        } else if feed.items.isEmpty, feed.nextOffset != nil {
+            stateCard(
+                systemImage: "square.stack",
+                title: "More Library Items Available",
+                message: "The latest page only contained unsupported item types. Load the next page to look for saved albums and playlists.",
+                actionTitle: "Load More"
+            ) {
+                library.loadMoreCollections(filter: selectedFilter)
+            }
+        } else if feed.items.isEmpty {
+            stateCard(
+                systemImage: "tray",
+                title: emptyTitle(for: selectedFilter),
+                message: emptyMessage(for: selectedFilter),
+                actionTitle: "Refresh"
+            ) {
+                library.loadCollections(filter: selectedFilter, reset: true)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: tokens.spacingMedium) {
+                if feed.isLoadingInitial {
+                    HStack(spacing: tokens.spacingSmall) {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .tint(tokens.accent)
+                            .accessibilityHidden(true)
+
+                        Text("Refreshing library…")
+                            .font(.caption)
+                            .foregroundColor(tokens.secondaryText)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Refreshing library")
+                } else if let refreshError = feed.refreshError {
+                    stateCard(
+                        systemImage: refreshError.uiAction == .signIn
+                            ? "person.crop.circle.badge.exclamationmark"
+                            : "exclamationmark.triangle.fill",
+                        title: refreshError.uiAction == .signIn ? "Sign In Required" : "Could Not Refresh Library",
+                        message: refreshError.uiDisplayMessage,
+                        actionTitle: refreshError.uiAction == .signIn ? "Sign In" : "Try Again"
+                    ) {
+                        if refreshError.uiAction == .signIn {
+                            session.returnToSignIn()
+                        } else {
+                            library.loadCollections(filter: selectedFilter, reset: true)
+                        }
+                    }
+                }
+
+                entriesCollectionLayout(entries: feed.items)
+
+                collectionPagingFooter(feed: feed)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func entriesCollectionLayout(entries: [LibraryEntryItem]) -> some View {
+        if usesLibraryGrid {
+            LazyVGrid(columns: libraryGridColumns, spacing: tokens.spacingMedium) {
+                ForEach(entries, id: \.id) { entry in
+                    libraryEntryGridCard(entry)
+                }
+            }
+        } else {
+            LazyVStack(spacing: tokens.spacingSmall) {
+                ForEach(entries, id: \.id) { entry in
+                    libraryEntryRow(entry)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func collectionPagingFooter(feed: LibraryStore.CollectionFeedState) -> some View {
+        if feed.isLoadingMore {
+            HStack(spacing: tokens.spacingSmall) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(tokens.accent)
+                    .accessibilityHidden(true)
+
+                Text("Loading more items…")
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, tokens.spacingMedium)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Loading more items")
+        } else if let moreError = feed.loadMoreError {
+            stateCard(
+                systemImage: moreError.uiAction == .signIn
+                    ? "person.crop.circle.badge.exclamationmark"
+                    : "exclamationmark.triangle.fill",
+                title: moreError.uiAction == .signIn ? "Sign In Required" : "Could Not Load More Items",
+                message: moreError.uiDisplayMessage,
+                actionTitle: moreError.uiAction == .signIn ? "Sign In" : "Try Again"
+            ) {
+                if moreError.uiAction == .signIn {
+                    session.returnToSignIn()
+                } else {
+                    library.loadMoreCollections(filter: selectedFilter)
+                }
+            }
+        } else if feed.nextOffset != nil {
+            Button {
+                library.loadMoreCollections(filter: selectedFilter)
+            } label: {
+                Text("Load More")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(tokens.primaryText)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .astralCardChrome(tokens: tokens)
+                    .contentShape(RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onAppear {
+                library.loadMoreCollections(filter: selectedFilter)
+            }
+            .accessibilityLabel("Load more library items")
+            .accessibilityHint("Fetches the next page of saved items from \(library.providerName)")
+        }
+    }
+
+    private func emptyTitle(for filter: LibraryFilter) -> String {
+        switch filter {
+        case .all:
+            return "Your Library Is Empty"
+        case .playlists:
+            return "No Saved Playlists"
+        case .albums:
+            return "No Saved Albums"
+        case .artists:
+            return "No Followed Artists"
+        }
+    }
+
+    private func emptyMessage(for filter: LibraryFilter) -> String {
+        switch filter {
+        case .all:
+            return "Albums and playlists saved in your \(library.providerName) library will appear here."
+        case .playlists:
+            return "Playlists you create or follow on \(library.providerName) will appear here."
+        case .albums:
+            return "Albums you save on \(library.providerName) will appear here."
+        case .artists:
+            return "Followed artists are not available in this version."
+        }
+    }
+
+    private func loadingCard(message: String) -> some View {
+        HStack(spacing: tokens.spacingMedium) {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(tokens.accent)
+                .accessibilityHidden(true)
+
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(tokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(tokens.spacingMedium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .astralCardChrome(tokens: tokens)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(message)
+    }
+
+    private func stateCard(
+        systemImage: String,
+        title: String,
+        message: String,
+        actionTitle: String?,
+        action: (@MainActor () -> Void)?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+            HStack(spacing: tokens.spacingSmall) {
+                Image(systemName: systemImage)
+                    .font(.headline)
+                    .foregroundColor(tokens.accent)
+                    .accessibilityHidden(true)
+
+                Text(title)
+                    .font(.headline)
                     .astralTitleStyle(tokens: tokens)
                     .foregroundColor(tokens.primaryText)
                     .accessibilityAddTraits(.isHeader)
             }
 
-            if filteredEntries.isEmpty {
-                Text(catalog.isMock
-                    ? "No sample library items match this filter."
-                    : "Your provider library is not connected yet. Liked Songs and Recently Played above work for songs you play in Astral.")
-                    .font(.subheadline)
-                    .foregroundColor(tokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(tokens.spacingMedium)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .astralCardChrome(tokens: tokens)
-            } else if usesLibraryGrid {
-                LazyVGrid(columns: libraryGridColumns, spacing: tokens.spacingMedium) {
-                    ForEach(filteredEntries, id: \.id) { entry in
-                        libraryEntryGridCard(entry)
-                    }
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(tokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let actionTitle, let action {
+                Button {
+                    action()
+                } label: {
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.onAccent)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .fill(tokens.accent)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
                 }
-            } else {
-                LazyVStack(spacing: tokens.spacingSmall) {
-                    ForEach(filteredEntries, id: \.id) { entry in
-                        libraryEntryRow(entry)
-                    }
-                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel(actionTitle)
             }
         }
+        .padding(tokens.spacingMedium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .astralCardChrome(tokens: tokens)
     }
 
     private func libraryEntryGridCard(_ entry: LibraryEntryItem) -> some View {
@@ -495,11 +848,12 @@ struct LibraryView: View {
         }
     }
 
+    #if DEBUG
     @ViewBuilder
     private var mockDataFooter: some View {
-        if catalog.isMock {
+        if library.isMock {
             let capsFooterWidth = tabletMetrics.usesTabletPageAdaptations
-                && !(usesLibraryGrid && !filteredEntries.isEmpty)
+                && !(usesLibraryGrid && !displayedEntries.isEmpty)
             HStack(spacing: tokens.spacingSmall) {
                 Image(systemName: "tray.full")
                     .font(.caption)
@@ -523,4 +877,5 @@ struct LibraryView: View {
             .accessibilityElement(children: .combine)
         }
     }
+    #endif
 }

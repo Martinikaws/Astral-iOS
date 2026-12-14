@@ -150,6 +150,15 @@ final class SessionStore: ObservableObject {
         #endif
     }
 
+    /// Discards the current service and returns to the welcome screen so the user can sign in again.
+    func returnToSignIn() {
+        isSignInSheetPresented = false
+        isRestoring = false
+        currentAccount = nil
+        authStage = .welcome
+        discardCore()
+    }
+
     func signOut() {
         guard !isSigningOut else { return }
         isSigningOut = true
@@ -191,7 +200,7 @@ final class SessionStore: ObservableObject {
             isSignInSheetPresented = false
         }
         if let core {
-            core.stop()
+            core.endProviderSession()
             self.core = nil
             coreGeneration &+= 1
             coreDidChange?(nil)

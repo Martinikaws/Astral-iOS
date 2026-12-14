@@ -605,33 +605,51 @@ struct TabletSquaredNowPlayingView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                registerOutsideInteraction()
-                if isPodcast {
-                    playback.toggleSaveEpisode(track)
-                } else {
-                    playback.toggleLikeCurrentTrack()
+            if isPodcast || playback.canToggleTrackLikes {
+                let inProgress = !isPodcast && playback.isCurrentTrackLikeInProgress
+                let unconfirmed = !isPodcast && playback.isCurrentTrackLikeUnconfirmed
+
+                Button {
+                    registerOutsideInteraction()
+                    if isPodcast {
+                        playback.toggleSaveEpisode(track)
+                    } else {
+                        playback.toggleLikeCurrentTrack()
+                    }
+                } label: {
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(liftedAccent)
+                        } else {
+                            Image(
+                                systemName: isPodcast
+                                    ? (isSavedOrLiked ? "star.fill" : "star")
+                                    : (unconfirmed ? "arrow.clockwise.circle" : (isSavedOrLiked ? "heart.fill" : "heart"))
+                            )
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor((isSavedOrLiked || unconfirmed) ? liftedAccent : tokens.secondaryText)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
                 }
-            } label: {
-                Image(
-                    systemName: isPodcast
-                        ? (isSavedOrLiked ? "star.fill" : "star")
-                        : (isSavedOrLiked ? "heart.fill" : "heart")
+                .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    isPodcast
+                        ? (isSavedOrLiked ? "Remove from Saved Episodes" : "Save Episode")
+                        : (inProgress
+                            ? "Updating Liked Songs"
+                            : (unconfirmed
+                                ? "Refresh liked status for \(track.title)"
+                                : (isSavedOrLiked ? "Remove from Liked Songs" : "Add to Liked Songs")))
                 )
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(isSavedOrLiked ? liftedAccent : tokens.secondaryText)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .disabled(playback.isAdPlaying)
-            .opacity(playback.isAdPlaying ? 0.4 : 1)
-            .accessibilityLabel(
-                isPodcast
-                    ? (isSavedOrLiked ? "Remove from Saved Episodes" : "Save Episode")
-                    : (isSavedOrLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            )
         }
     }
 
@@ -865,33 +883,51 @@ struct TabletSquaredNowPlayingView: View {
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .multilineTextAlignment(.center)
 
-                            Button {
-                                registerOutsideInteraction()
-                                if isPodcast {
-                                    playback.toggleSaveEpisode(track)
-                                } else {
-                                    playback.toggleLikeCurrentTrack()
+                            if isPodcast || playback.canToggleTrackLikes {
+                                let inProgress = !isPodcast && playback.isCurrentTrackLikeInProgress
+                                let unconfirmed = !isPodcast && playback.isCurrentTrackLikeUnconfirmed
+
+                                Button {
+                                    registerOutsideInteraction()
+                                    if isPodcast {
+                                        playback.toggleSaveEpisode(track)
+                                    } else {
+                                        playback.toggleLikeCurrentTrack()
+                                    }
+                                } label: {
+                                    Group {
+                                        if inProgress {
+                                            ProgressView()
+                                                .progressViewStyle(.circular)
+                                                .controlSize(.small)
+                                                .tint(liftedAccent)
+                                        } else {
+                                            Image(
+                                                systemName: isPodcast
+                                                    ? (isSavedOrLiked ? "star.fill" : "star")
+                                                    : (unconfirmed ? "arrow.clockwise.circle" : (isSavedOrLiked ? "heart.fill" : "heart"))
+                                            )
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor((isSavedOrLiked || unconfirmed) ? liftedAccent : tokens.secondaryText)
+                                        }
+                                    }
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                                    .accessibilityHidden(true)
                                 }
-                            } label: {
-                                Image(
-                                    systemName: isPodcast
-                                        ? (isSavedOrLiked ? "star.fill" : "star")
-                                        : (isSavedOrLiked ? "heart.fill" : "heart")
+                                .buttonStyle(.plain)
+                                .disabled(playback.isAdPlaying || inProgress)
+                                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                                .accessibilityLabel(
+                                    isPodcast
+                                        ? (isSavedOrLiked ? "Remove from Saved Episodes" : "Save Episode")
+                                        : (inProgress
+                                            ? "Updating Liked Songs"
+                                            : (unconfirmed
+                                                ? "Refresh liked status for \(track.title)"
+                                                : (isSavedOrLiked ? "Remove from Liked Songs" : "Add to Liked Songs")))
                                 )
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(isSavedOrLiked ? liftedAccent : tokens.secondaryText)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                                .accessibilityHidden(true)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(playback.isAdPlaying)
-                            .opacity(playback.isAdPlaying ? 0.4 : 1)
-                            .accessibilityLabel(
-                                isPodcast
-                                    ? (isSavedOrLiked ? "Remove from Saved Episodes" : "Save Episode")
-                                    : (isSavedOrLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-                            )
                         }
 
                         Text(playback.isAdPlaying ? "Advertisement" : track.artistName)

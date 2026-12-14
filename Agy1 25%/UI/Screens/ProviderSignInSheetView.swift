@@ -57,27 +57,6 @@ private struct ProviderSignInContent: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
-    /// Maps `core.lastError` back to the `PageChannel.Failure` recorded when
-    /// `ProviderPage.Phase` enters `.failed(_:)` via `AstralCoreService`.
-    private var pageChannelFailure: PageChannel.Failure? {
-        guard let error = core.lastError, !error.isEmpty else { return nil }
-        for failure in [
-            PageChannel.Failure.timeout,
-            .reloaded,
-            .rejected,
-            .unavailable,
-            .offline,
-            .navigationFailed,
-            .navigationTimedOut,
-            .bridgeUnavailable
-        ] {
-            if failure.errorDescription == error {
-                return failure
-            }
-        }
-        return nil
-    }
-
     private var statusTitle: String {
         switch core.signInState {
         case .idle, .connecting:
@@ -87,31 +66,49 @@ private struct ProviderSignInContent: View {
         case .signedIn:
             return "Signed in"
         case .failed:
-            switch pageChannelFailure {
-            case .timeout, .navigationTimedOut:
-                return "Sign-in timed out"
-            case .offline:
-                return "You appear to be offline"
-            case .navigationFailed:
-                return "Could not load \(provider.displayName)"
-            case .bridgeUnavailable:
-                return "Could not initialize \(provider.displayName)"
-            case .reloaded:
-                return "\(provider.displayName) page reloaded"
-            case .rejected:
-                return "Could not initialize \(provider.displayName)"
-            case .unavailable:
-                return "Could not load \(provider.displayName)"
-            case nil:
-                if let error = core.lastError, !error.isEmpty {
-                    if error.localizedCaseInsensitiveContains("timed out") {
-                        return "Sign-in timed out"
-                    }
-                    if error.localizedCaseInsensitiveContains("offline") {
-                        return "You appear to be offline"
-                    }
+            if let failure = core.signInFailure {
+                return failureTitle(for: failure)
+            }
+            if let error = core.lastError, !error.isEmpty {
+                if error.localizedCaseInsensitiveContains("timed out") {
+                    return "Sign-in timed out"
                 }
-                return "Sign-in failed"
+                if error.localizedCaseInsensitiveContains("offline") {
+                    return "You appear to be offline"
+                }
+            }
+            return "Sign-in failed"
+        }
+    }
+
+    private func failureTitle(for failure: CoreProviderFailure) -> String {
+        switch failure {
+        case .signInRequired:
+            return "Sign-in required"
+        case .offline:
+            return "You appear to be offline"
+        case .pageLoadFailed:
+            return "Could not load \(provider.displayName)"
+        case .pageLoadTimedOut, .timedOut:
+            return "Sign-in timed out"
+        case .bridgeUnavailable:
+            return "Could not initialize \(provider.displayName)"
+        case .pageChanged:
+            return "\(provider.displayName) page reloaded"
+        case .permissionDenied:
+            return "Access denied"
+        case .rateLimited:
+            return "\(provider.displayName) is busy"
+        case .invalidRequest, .invalidResponse, .providerRejected, .http:
+            return "Could not connect to \(provider.displayName)"
+        case .libraryUnavailable, .libraryBusy, .libraryChangeUnconfirmed:
+            return "\(provider.displayName) library unavailable"
+        case .playback(let playbackFailure):
+            switch playbackFailure {
+            case .playerUnavailable:
+                return "\(provider.displayName) player unavailable"
+            case .invalidIndex, .unavailable, .wrongProvider, .busy, .ended, .loadingFailed:
+                return "Could not initialize \(provider.displayName)"
             }
         }
     }
@@ -121,6 +118,11 @@ private struct ProviderSignInContent: View {
         case .idle, .connecting:
             return "Loading the \(provider.displayName) page."
         case .needsSignIn:
+            if let failure = core.signInFailure,
+               let description = failure.errorDescription,
+               !description.isEmpty {
+                return description
+            }
             if let error = core.lastError, !error.isEmpty {
                 return error
             }
@@ -128,10 +130,15 @@ private struct ProviderSignInContent: View {
         case .signedIn:
             return "Opening Astral."
         case .failed:
-            if let error = core.lastError, !error.isEmpty {
-                if pageChannelFailure == .timeout {
-                    return "\(error) The \(provider.displayName) player did not finish loading. Tap Try Again."
+            if let failure = core.signInFailure,
+               let description = failure.errorDescription,
+               !description.isEmpty {
+                if failure == .timedOut || failure == .pageLoadTimedOut {
+                    return "\(description) The \(provider.displayName) player did not finish loading. Tap Try Again."
                 }
+                return description
+            }
+            if let error = core.lastError, !error.isEmpty {
                 return error
             }
             return "The \(provider.displayName) sign-in did not complete. Tap Try Again."

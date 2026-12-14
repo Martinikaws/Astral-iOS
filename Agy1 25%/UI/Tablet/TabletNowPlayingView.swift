@@ -490,21 +490,51 @@ struct TabletBasicNowPlayingView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                playback.toggleLikeCurrentTrack()
-            } label: {
-                Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(playback.isCurrentTrackLiked ? tokens.accent : tokens.secondaryText)
+            if playback.canToggleTrackLikes {
+                let inProgress = playback.isCurrentTrackLikeInProgress
+                let unconfirmed = playback.isCurrentTrackLikeUnconfirmed
+
+                Button {
+                    playback.toggleLikeCurrentTrack()
+                } label: {
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(tokens.accent)
+                        } else if unconfirmed {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(tokens.accent)
+                        } else {
+                            Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(playback.isCurrentTrackLiked ? tokens.accent : tokens.secondaryText)
+                        }
+                    }
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    inProgress
+                        ? "Updating Liked Songs"
+                        : (unconfirmed
+                            ? "Refresh liked status for \(track.title)"
+                            : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"))
+                )
+                .accessibilityHint(
+                    playback.isAdPlaying
+                        ? "Disabled during an ad"
+                        : (unconfirmed
+                            ? "Checks your library to confirm whether \(track.title) is liked"
+                            : "Toggles liked status for \(track.title)")
+                )
             }
-            .buttonStyle(.plain)
-            .disabled(playback.isAdPlaying)
-            .opacity(playback.isAdPlaying ? 0.4 : 1)
-            .accessibilityLabel(playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            .accessibilityHint("Toggles liked status for \(track.title)")
         }
     }
 
@@ -1260,21 +1290,51 @@ struct TabletStarryNowPlayingView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                playback.toggleLikeCurrentTrack()
-            } label: {
-                Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundColor(playback.isCurrentTrackLiked ? tokens.accent : tokens.secondaryText)
+            if playback.canToggleTrackLikes {
+                let inProgress = playback.isCurrentTrackLikeInProgress
+                let unconfirmed = playback.isCurrentTrackLikeUnconfirmed
+
+                Button {
+                    playback.toggleLikeCurrentTrack()
+                } label: {
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(tokens.accent)
+                        } else if unconfirmed {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundColor(tokens.accent)
+                        } else {
+                            Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundColor(playback.isCurrentTrackLiked ? tokens.accent : tokens.secondaryText)
+                        }
+                    }
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    inProgress
+                        ? "Updating Liked Songs"
+                        : (unconfirmed
+                            ? "Refresh liked status for \(track.title)"
+                            : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"))
+                )
+                .accessibilityHint(
+                    playback.isAdPlaying
+                        ? "Disabled during an ad"
+                        : (unconfirmed
+                            ? "Checks your library to confirm whether \(track.title) is liked"
+                            : "Toggles liked status for \(track.title)")
+                )
             }
-            .buttonStyle(.plain)
-            .disabled(playback.isAdPlaying)
-            .opacity(playback.isAdPlaying ? 0.4 : 1)
-            .accessibilityLabel(playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            .accessibilityHint("Toggles liked status for \(track.title)")
         }
         .frame(minHeight: 60)
     }
@@ -1316,35 +1376,53 @@ struct TabletStarryNowPlayingView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                if track.isPodcastEpisode {
-                    playback.toggleSaveEpisode(track)
-                } else {
-                    playback.toggleLikeCurrentTrack()
-                }
-            } label: {
-                let isActive = track.isPodcastEpisode
-                    ? playback.isEpisodeSaved(track)
-                    : playback.isCurrentTrackLiked
-                let iconName: String = track.isPodcastEpisode
-                    ? (isActive ? "star.fill" : "star")
-                    : (isActive ? "heart.fill" : "heart")
+            if track.isPodcastEpisode || playback.canToggleTrackLikes {
+                let inProgress = !track.isPodcastEpisode && playback.isCurrentTrackLikeInProgress
+                let unconfirmed = !track.isPodcastEpisode && playback.isCurrentTrackLikeUnconfirmed
 
-                Image(systemName: iconName)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(isActive ? tokens.accent : tokens.secondaryText)
+                Button {
+                    if track.isPodcastEpisode {
+                        playback.toggleSaveEpisode(track)
+                    } else {
+                        playback.toggleLikeCurrentTrack()
+                    }
+                } label: {
+                    let isActive = track.isPodcastEpisode
+                        ? playback.isEpisodeSaved(track)
+                        : playback.isCurrentTrackLiked
+                    let iconName: String = track.isPodcastEpisode
+                        ? (isActive ? "star.fill" : "star")
+                        : (unconfirmed ? "arrow.clockwise.circle" : (isActive ? "heart.fill" : "heart"))
+
+                    Group {
+                        if inProgress {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                                .tint(tokens.accent)
+                        } else {
+                            Image(systemName: iconName)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor((isActive || unconfirmed) ? tokens.accent : tokens.secondaryText)
+                        }
+                    }
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .disabled(playback.isAdPlaying || inProgress)
+                .opacity(playback.isAdPlaying ? 0.4 : 1)
+                .accessibilityLabel(
+                    track.isPodcastEpisode
+                        ? (playback.isEpisodeSaved(track) ? "Remove saved episode" : "Save episode")
+                        : (inProgress
+                            ? "Updating Liked Songs"
+                            : (unconfirmed
+                                ? "Refresh liked status for \(track.title)"
+                                : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")))
+                )
             }
-            .buttonStyle(.plain)
-            .disabled(playback.isAdPlaying)
-            .opacity(playback.isAdPlaying ? 0.4 : 1)
-            .accessibilityLabel(
-                track.isPodcastEpisode
-                    ? (playback.isEpisodeSaved(track) ? "Remove saved episode" : "Save episode")
-                    : (playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-            )
         }
     }
 
