@@ -78,6 +78,10 @@ final class SessionStore: ObservableObject {
     /// Reopens the provider page on launch. If the stored web session is still valid the service reports
     /// `.signedIn` and the app goes straight to the main shell; otherwise the welcome screen stays.
     func restoreSessionIfPossible() {
+        #if DEBUG
+        // CI screenshots only: simctl cannot tap, so this launch argument opens the sample-data screens.
+        if ProcessInfo.processInfo.arguments.contains("-astralPreview") { signInOffline(); return }
+        #endif
         guard !isSigningOut, core == nil,
               authStage == .welcome,
               let raw = defaults.string(forKey: Self.lastProviderKey),

@@ -108,6 +108,10 @@ jobs:
           sleep 12
           xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad.png"
           xcrun simctl spawn "$IPAD" launchctl list | grep -i astral | tee "$OUT/alive-ipad.txt" || echo "app process not found" | tee "$OUT/alive-ipad.txt"
+          xcrun simctl terminate "$IPAD" "$BID" || true
+          xcrun simctl launch "$IPAD" "$BID" -astralPreview
+          sleep 10
+          xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad-shell.png"
 
       - name: Summary
         if: always()
