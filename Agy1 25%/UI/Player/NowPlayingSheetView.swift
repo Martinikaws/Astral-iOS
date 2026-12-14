@@ -1,0 +1,691 @@
+// Unbuilt: not yet compiled with Xcode / swiftc on macOS.
+
+import SwiftUI
+
+@MainActor
+struct NowPlayingSheetView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var lookStore: LookStore
+
+    @State private var isQueuePresented = false
+    @State private var isLyricsPresented = false
+
+    private var scrubberBinding: Binding<Double> {
+        Binding(
+            get: { playback.currentTimeSeconds },
+            set: { playback.seek(to: $0) }
+        )
+    }
+
+    private var isRepeatActive: Bool {
+        if case .off = playback.repeatMode {
+            return false
+        }
+        return true
+    }
+
+    var body: some View {
+        ZStack {
+            AstralLookBackdrop()
+
+            VStack(spacing: lookStore.tokens.spacingLarge) {
+                topBar
+
+                if let track = playback.currentTrack {
+                    if track.isPodcastEpisode {
+                        PodcastPlayerContentView(
+                            track: track,
+                            usesGlassPills: false,
+                            onOpenQueue: { isQueuePresented = true },
+                            onOpenShow: { details in
+                                router.closeNowPlaying()
+                                router.push(
+                                    .collection(
+                                        id: details.showID,
+                                        title: details.showName,
+                                        subtitle: "Podcast Show",
+                                        kind: .playlist,
+                                        accentHex: details.track.accentHex,
+                                        artworkURL: details.track.artworkURL
+                                    )
+                                )
+                            }
+                        )
+                    } else if dynamicTypeSize.isAccessibilitySize {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: lookStore.tokens.spacingLarge) {
+                                musicArtwork(track: track)
+
+                                trackMetadataRow(track: track)
+
+                                scrubberSection
+
+                                transportRow
+
+                                bottomUtilityBar
+                            }
+                            .padding(.vertical, lookStore.tokens.spacingSmall)
+                        }
+                    } else {
+                        Spacer(minLength: 0)
+
+                        musicArtwork(track: track)
+
+                        trackMetadataRow(track: track)
+
+                        scrubberSection
+
+                        transportRow
+
+                        Spacer(minLength: 0)
+
+                        bottomUtilityBar
+                    }
+                } else if dynamicTypeSize.isAccessibilitySize {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        emptyPlaybackView
+                    }
+                } else {
+                    emptyPlaybackView
+                }
+            }
+            .padding(.horizontal, lookStore.tokens.spacingLarge)
+            .padding(.top, lookStore.tokens.spacingSmall)
+            .padding(.bottom, lookStore.tokens.spacingMedium)
+        }
+        .sheet(isPresented: $isQueuePresented) {
+            NowPlayingQueueSheet()
+                .environmentObject(playback)
+                .environmentObject(lookStore)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isLyricsPresented) {
+            NowPlayingLyricsSheet()
+                .environmentObject(playback)
+                .environmentObject(lookStore)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                router.closeNowPlaying()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Now Playing")
+            .accessibilityHint("Closes the full-screen player")
+
+            Spacer()
+
+            Text("Now Playing")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(lookStore.tokens.secondaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer()
+
+            Button {
+                isQueuePresented = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open queue")
+            .accessibilityHint("Shows the upcoming tracks")
+        }
+    }
+
+    private func musicArtwork(track: TrackItem) -> some View {
+        AstralArtworkView(
+            url: track.artworkURL,
+            accentHex: track.accentHex,
+            fallbackSystemImage: "music.note",
+            cornerRadius: lookStore.tokens.cardCornerRadius,
+            iconFontSize: 64,
+            showsHairline: true
+        )
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 200 : 320)
+    }
+
+    private func trackMetadataRow(track: TrackItem) -> some View {
+        HStack(alignment: .center, spacing: lookStore.tokens.spacingMedium) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(track.title)
+                        .font(.title2)
+                        .astralTitleStyle(tokens: lookStore.tokens)
+                        .foregroundColor(lookStore.tokens.primaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+
+                    if track.isExplicit {
+                        Text("E")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(lookStore.tokens.onAccent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(lookStore.tokens.secondaryText)
+                            )
+                            .accessibilityLabel("Explicit")
+                    }
+                }
+
+                Text(track.artistName)
+                    .font(.headline.weight(.regular))
+                    .foregroundColor(lookStore.tokens.secondaryText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+
+                Text(track.albumTitle)
+                    .font(.caption)
+                    .foregroundColor(lookStore.tokens.secondaryText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            }
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 0)
+
+            Button {
+                playback.toggleLikeCurrentTrack()
+            } label: {
+                Image(systemName: playback.isCurrentTrackLiked ? "heart.fill" : "heart")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(playback.isCurrentTrackLiked ? lookStore.tokens.accent : lookStore.tokens.secondaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playback.isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
+            .accessibilityHint("Toggles liked status for \(track.title)")
+        }
+    }
+
+    private var scrubberSection: some View {
+        VStack(spacing: lookStore.tokens.spacingSmall) {
+            Slider(value: scrubberBinding, in: 0...max(playback.durationSeconds, 1))
+                .tint(lookStore.tokens.accent)
+                .disabled(playback.durationSeconds <= 0)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(
+                    "\(MockCatalog.formatTime(playback.currentTimeSeconds)) of \(MockCatalog.formatTime(playback.durationSeconds))"
+                )
+
+            HStack {
+                Text(MockCatalog.formatTime(playback.currentTimeSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(lookStore.tokens.secondaryText)
+                    .accessibilityHidden(true)
+
+                Spacer()
+
+                Text(MockCatalog.formatTime(playback.durationSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(lookStore.tokens.secondaryText)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var transportRow: some View {
+        HStack(spacing: lookStore.tokens.spacingMedium) {
+            Button {
+                playback.toggleShuffle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(playback.isShuffled ? lookStore.tokens.accent : lookStore.tokens.secondaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playback.isShuffled ? "Shuffle on" : "Shuffle off")
+            .accessibilityHint("Toggles shuffle playback")
+            .accessibilityAddTraits(playback.isShuffled ? .isSelected : [])
+
+            Spacer(minLength: 0)
+
+            Button {
+                playback.previousTrack()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Previous track")
+            .accessibilityHint("Plays the previous track or restarts the current track")
+
+            Spacer(minLength: 0)
+
+            Button {
+                playback.togglePlayPause()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(lookStore.tokens.accent)
+                        .frame(width: 64, height: 64)
+
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundColor(lookStore.tokens.onAccent)
+                }
+                .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+            .accessibilityHint(playback.isPlaying ? "Pauses playback" : "Resumes playback")
+
+            Spacer(minLength: 0)
+
+            Button {
+                playback.nextTrack()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Next track")
+            .accessibilityHint("Skips to the next track")
+
+            Spacer(minLength: 0)
+
+            Button {
+                playback.cycleRepeatMode()
+            } label: {
+                Image(systemName: playback.repeatMode.systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(isRepeatActive ? lookStore.tokens.accent : lookStore.tokens.secondaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playback.repeatMode.accessibilityLabel)
+            .accessibilityHint("Cycles repeat mode")
+            .accessibilityAddTraits(isRepeatActive ? .isSelected : [])
+        }
+    }
+
+    @ViewBuilder
+    private var bottomUtilityBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: lookStore.tokens.spacingSmall) {
+                lyricsUtilityButton(fullWidth: true)
+                queueUtilityButton(fullWidth: true)
+            }
+        } else {
+            HStack {
+                lyricsUtilityButton(fullWidth: false)
+
+                Spacer()
+
+                queueUtilityButton(fullWidth: false)
+            }
+        }
+    }
+
+    private func lyricsUtilityButton(fullWidth: Bool) -> some View {
+        Button {
+            isLyricsPresented = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 16, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text("Lyrics")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundColor(lookStore.tokens.primaryText)
+            .padding(.horizontal, lookStore.tokens.spacingMedium)
+            .padding(.vertical, 10)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous)
+                    .fill(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous)
+                    .stroke(lookStore.tokens.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Lyrics")
+        .accessibilityHint("Opens word-synced lyrics")
+    }
+
+    private func queueUtilityButton(fullWidth: Bool) -> some View {
+        Button {
+            isQueuePresented = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text("Queue")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundColor(lookStore.tokens.primaryText)
+            .padding(.horizontal, lookStore.tokens.spacingMedium)
+            .padding(.vertical, 10)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous)
+                    .fill(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous)
+                    .stroke(lookStore.tokens.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Queue")
+        .accessibilityHint("Opens the playback queue")
+    }
+
+    private var emptyPlaybackView: some View {
+        VStack(spacing: lookStore.tokens.spacingMedium) {
+            Spacer()
+
+            Image(systemName: "music.note.list")
+                .font(.system(size: 44, weight: .medium))
+                .foregroundColor(lookStore.tokens.secondaryText)
+                .accessibilityHidden(true)
+
+            Text("Nothing Playing")
+                .font(.title3)
+                .astralTitleStyle(tokens: lookStore.tokens)
+                .foregroundColor(lookStore.tokens.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            Text("Pick any track from Home, Search, or Library to start listening.")
+                .font(.subheadline)
+                .foregroundColor(lookStore.tokens.secondaryText)
+                .multilineTextAlignment(.center)
+
+            Spacer()
+        }
+    }
+}
+
+@MainActor
+struct NowPlayingQueueSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var lookStore: LookStore
+
+    @State private var editMode: EditMode = .inactive
+
+    private var tokens: AstralLookTokens { lookStore.tokens }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AstralLookBackdrop()
+
+                if playback.queue.isEmpty {
+                    VStack(spacing: tokens.spacingSmall) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 32, weight: .medium))
+                            .foregroundColor(tokens.secondaryText)
+                            .accessibilityHidden(true)
+
+                        Text("Queue is Empty")
+                            .font(.headline)
+                            .foregroundColor(tokens.primaryText)
+                            .accessibilityAddTraits(.isHeader)
+
+                        Text("Tracks you play next will appear here.")
+                            .font(.subheadline)
+                            .foregroundColor(tokens.secondaryText)
+                    }
+                    .padding(tokens.spacingLarge)
+                } else {
+                    VStack(spacing: 0) {
+                        if editMode == .active {
+                            HStack(spacing: tokens.spacingSmall) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(tokens.accent)
+                                    .accessibilityHidden(true)
+
+                                Text("Drag handles to reorder or swipe to remove.")
+                                    .font(.caption)
+                                    .foregroundColor(tokens.secondaryText)
+
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, tokens.spacingMedium)
+                            .padding(.vertical, tokens.spacingSmall)
+                            .background(tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+                            .overlay(
+                                Rectangle()
+                                    .fill(tokens.hairline)
+                                    .frame(height: 1)
+                                    .accessibilityHidden(true),
+                                alignment: .bottom
+                            )
+                        }
+
+                        List {
+                            ForEach(playback.queue, id: \.id) { track in
+                                queueRow(for: track)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .listRowInsets(
+                                        EdgeInsets(
+                                            top: 4,
+                                            leading: tokens.spacingMedium,
+                                            bottom: 4,
+                                            trailing: tokens.spacingMedium
+                                        )
+                                    )
+                            }
+                            .onMove { source, destination in
+                                playback.moveQueueItems(from: source, to: destination)
+                            }
+                            .onDelete { offsets in
+                                playback.removeQueueItems(at: offsets)
+                            }
+                        }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .environment(\.editMode, $editMode)
+                    }
+                }
+            }
+            .navigationTitle("Up Next")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                if !playback.queue.isEmpty {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button(editMode == .active ? "Finish" : "Reorder") {
+                            let nextMode: EditMode = editMode == .active ? .inactive : .active
+                            if reduceMotion {
+                                editMode = nextMode
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    editMode = nextMode
+                                }
+                            }
+                        }
+                        .accessibilityLabel(editMode == .active ? "Finish reordering queue" : "Reorder queue")
+                        .accessibilityHint(
+                            editMode == .active
+                                ? "Exits queue editing mode"
+                                : "Enables drag handles and swipe to remove tracks"
+                        )
+                    }
+                }
+
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .accessibilityLabel("Done")
+                    .accessibilityHint("Closes the queue sheet")
+                }
+            }
+            .onChange(of: playback.queue.isEmpty) { isEmpty in
+                if isEmpty && editMode != .inactive {
+                    editMode = .inactive
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(tokens.accent)
+    }
+
+    private func queueRow(for track: TrackItem) -> some View {
+        let isCurrent = playback.currentTrack?.id == track.id
+        let index = playback.queue.firstIndex(where: { $0.id == track.id })
+        let canMoveUp = (index ?? 0) > 0
+        let canMoveDown: Bool = {
+            guard let index else { return false }
+            return index + 1 < playback.queue.count
+        }()
+
+        return Button {
+            guard editMode == .inactive else { return }
+            playback.play(track, queue: playback.queue)
+        } label: {
+            HStack(spacing: tokens.spacingSmall) {
+                AstralArtworkView(
+                    url: track.artworkURL,
+                    accentHex: track.accentHex,
+                    fallbackSystemImage: isCurrent ? "waveform" : (track.isPodcastEpisode ? "mic.fill" : "music.note"),
+                    cornerRadius: tokens.controlCornerRadius,
+                    iconFontSize: 16,
+                    showsHairline: tokens.showsCardHairline
+                )
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(isCurrent ? tokens.accent : tokens.primaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+
+                    Text(track.artistName)
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(track.formattedDuration)
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(tokens.secondaryText)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text(track.formattedDuration)
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(tokens.secondaryText)
+                }
+            }
+            .padding(tokens.spacingSmall)
+            .astralCardChrome(
+                tokens: tokens,
+                fill: isCurrent
+                    ? tokens.resolvedElevatedSurface(reduceTransparency: reduceTransparency)
+                    : tokens.resolvedSurface(reduceTransparency: reduceTransparency)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(track.title) by \(track.artistName), \(track.formattedDuration)\(isCurrent ? (playback.isPlaying ? ", currently playing" : ", paused") : "")"
+        )
+        .accessibilityHint(
+            editMode == .inactive
+                ? "Plays \(track.title)"
+                : "Use actions to reorder or remove \(track.title)"
+        )
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityActions {
+            if canMoveUp {
+                Button("Move Up") {
+                    if let currentIndex = playback.queue.firstIndex(where: { $0.id == track.id }) {
+                        playback.moveQueueItemUp(at: currentIndex)
+                    }
+                }
+            }
+            if canMoveDown {
+                Button("Move Down") {
+                    if let currentIndex = playback.queue.firstIndex(where: { $0.id == track.id }) {
+                        playback.moveQueueItemDown(at: currentIndex)
+                    }
+                }
+            }
+            Button("Remove from Queue") {
+                playback.removeQueueItem(id: track.id)
+            }
+        }
+    }
+}
+
+@MainActor
+struct NowPlayingLyricsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var lookStore: LookStore
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AstralLookBackdrop()
+
+                WordSyncedLyricsView()
+            }
+            .navigationTitle("Lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .accessibilityLabel("Done")
+                    .accessibilityHint("Closes the lyrics sheet")
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(lookStore.tokens.accent)
+    }
+}

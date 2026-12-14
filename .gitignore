@@ -1,0 +1,8 @@
+.build/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+*.log
+*.ipa
+.env
