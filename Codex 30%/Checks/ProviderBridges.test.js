@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Run with node --test Checks/ProviderBridges.test.js. No network or provider account.
+// Run with node Checks/ProviderBridges.test.js. No network or provider account.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -21,9 +21,11 @@ function install(file, document, globals = {}) {
     let id = 0;
     return {
         async call(method, args = {}) {
-            await window.MyspotiPage.call(++id, method, args);
-            const reply = messages.shift();
-            assert.equal(reply.id, id);
+            const requestID = ++id;
+            await window.MyspotiPage.call(requestID, method, args);
+            const index = messages.findIndex(message => message.id === requestID);
+            assert.notEqual(index, -1);
+            const [reply] = messages.splice(index, 1);
             return reply;
         },
         end(target) {
@@ -33,7 +35,7 @@ function install(file, document, globals = {}) {
     };
 }
 
-function spotify() {
+function spotify(saved = new Set()) {
     const uri = "spotify:track:0123456789012345678901";
     const state = {
         item: {uri}, duration: 180_000, positionAsOfTimestamp: 4_000,
@@ -41,6 +43,21 @@ function spotify() {
     };
     const token = { accessToken: "fixture-value", accessTokenExpirationTimestampMs: 20_000 };
     const calls = [];
+    const libraryCalls = [];
+    const library = {
+        contains: (...uris) => {
+            libraryCalls.push(["contains", ...uris]);
+            return uris.map(uri => saved.has(uri));
+        },
+        add: ({uris}) => {
+            libraryCalls.push(["add", ...uris]);
+            uris.forEach(uri => saved.add(uri));
+        },
+        remove: ({uris}) => {
+            libraryCalls.push(["remove", ...uris]);
+            uris.forEach(uri => saved.delete(uri));
+        }
+    };
     const player = {
         getState: () => state,
         play: context => calls.push(context.uri),
@@ -48,9 +65,12 @@ function spotify() {
         resume: () => calls.push("resume"),
         seekTo: ms => calls.push(ms)
     };
+    const playerKey = Symbol("PlayerAPI");
+    const libraryKey = Symbol("LibraryAPI");
     const registry = new Map([
         [Symbol("TokenProvider"), { getToken: () => token }],
-        [Symbol("PlayerAPI"), player]
+        [playerKey, player],
+        [libraryKey, library]
     ]);
     const platform = {
         getRegistry: () => ({_map: registry, resolve: key => registry.get(key)}),
@@ -64,8 +84,22 @@ function spotify() {
         querySelectorAll: () => []
     };
     const bridge = install("SpotifyWebSession.swift", {getElementById: () => host});
-    return {bridge, token, calls, state, uri};
+    return {bridge, token, calls, state, uri, registry, playerKey, libraryKey, library, libraryCalls};
 }
+
+// Android api-spotify/src/main/resources/spotify/gql-ops.json:648,584,628,272,260.
+const catalogQueries = [
+    ["searchTracks", "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"],
+    ["searchAlbums", "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9"],
+    ["searchPlaylists", "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"],
+    ["getAlbum", "11c9cad9cb24c4f9e25ef9456f68621cfd6006a90f679e729c1d2f2fd70dfe16"],
+    ["fetchPlaylistContents", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"]
+];
+// Android api-spotify/src/main/resources/spotify/gql-ops.json:384,252.
+const libraryQueries = [
+    ["libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"],
+    ["fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"]
+];
 
 test("Spotify keeps token values in the page and reports expired reads", async () => {
     const {bridge, token} = spotify();
@@ -77,17 +111,68 @@ test("Spotify keeps token values in the page and reports expired reads", async (
     token.isAnonymous = false;
     token.accessTokenExpirationTimestampMs = 5_000;
     assert.equal((await bridge.call("signedIn")).status, 401);
-    const query = {name: "searchTracks", hash: "a".repeat(64), variables: {expired: true}};
+    const [name, hash] = catalogQueries[0];
+    const query = {name, hash, variables: {expired: true}};
     const response = await bridge.call("catalog", query);
     assert.equal(response.status, 401);
     assert.ok(!JSON.stringify(response).includes("private"));
-    for (const name of ["searchTracks", "searchAlbums", "searchPlaylists", "getAlbum", "fetchPlaylistContents"]) {
-        const {value} = await bridge.call("catalog", {...query, name, variables: {offset: 10}});
+    for (const [name, hash] of catalogQueries) {
+        const {value} = await bridge.call("catalog", {name, hash, variables: {offset: 10}});
         assert.equal(value.operation.name, name);
         assert.equal(value.operation.operation, "query");
         assert.equal(value.variables.offset, 10);
     }
     assert.equal((await bridge.call("catalog", {...query, name: "unknown"})).ok, false);
+});
+
+test("Spotify routes authenticated library queries as reads", async () => {
+    const {bridge} = spotify();
+    for (const [name, hash] of libraryQueries) {
+        const variables = {offset: 30, limit: 30};
+        const {value} = await bridge.call("catalog", {name, hash, variables});
+        assert.deepEqual(value.operation, {name, operation: "query", sha256Hash: hash, value: null});
+        assert.deepEqual(value.variables, variables);
+    }
+});
+
+test("Spotify adds and removes provider likes with the Android LibraryAPI arguments", async () => {
+    const saved = new Set();
+    const {bridge, uri, libraryCalls} = spotify(saved);
+    assert.deepEqual((await bridge.call("library.contains", {uri})).value, [false]);
+    assert.equal((await bridge.call("library.add", {uri})).value, true);
+    const restored = spotify(saved).bridge;
+    assert.deepEqual((await restored.call("library.contains", {uri})).value, [true]);
+    assert.equal((await bridge.call("library.remove", {uri})).value, true);
+    assert.deepEqual((await restored.call("library.contains", {uri})).value, [false]);
+    assert.deepEqual(libraryCalls, [["contains", uri], ["add", uri], ["remove", uri]]);
+});
+
+test("Spotify surfaces denied writes, rejects non-track URIs, and resolves missing services", async () => {
+    const {bridge, uri, library, libraryCalls, registry, libraryKey, playerKey} = spotify();
+    library.add = () => Promise.reject({status: 403, message: "private"});
+    const denied = await bridge.call("library.add", {uri});
+    assert.equal(denied.ok, false);
+    assert.equal(denied.status, 403);
+    assert.ok(!JSON.stringify(denied).includes("private"));
+    assert.deepEqual((await bridge.call("library.contains", {uri})).value, [false]);
+    assert.equal((await bridge.call("library.remove", {uri: uri.replace(":track:", ":album:")})).ok, false);
+    assert.deepEqual(libraryCalls, [["contains", uri]]);
+    registry.delete(libraryKey);
+    assert.equal((await bridge.call("library.contains", {uri})).reason, "libraryUnavailable");
+    registry.delete(playerKey);
+    assert.equal((await bridge.call("play", {uri})).reason, "playerUnavailable");
+    assert.equal((await bridge.call("signedIn")).value, true);
+});
+
+test("Spotify rejects overlapping writes to the same track while the first is pending", async () => {
+    const {bridge, uri, library} = spotify();
+    let finish;
+    library.add = () => new Promise(resolve => { finish = resolve; });
+    const first = bridge.call("library.add", {uri});
+    assert.equal((await bridge.call("library.remove", {uri})).reason, "libraryBusy");
+    finish();
+    assert.equal((await first).value, true);
+    assert.equal((await bridge.call("library.remove", {uri})).value, true);
 });
 
 test("Spotify interpolates active progress and scopes transport and end events", async () => {

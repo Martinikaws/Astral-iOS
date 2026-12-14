@@ -60,7 +60,14 @@ final class TabletLyricsController: ObservableObject {
     }
 
     func activeProvider(for playback: PlaybackStore) -> any LyricsTimelineProviding {
-        customProvider ?? (playback.isLive ? LiveLyricsTimelineProvider.shared : MockLyricsTimelineProvider())
+        if let customProvider {
+            return customProvider
+        }
+        #if DEBUG
+        return playback.isLive ? LiveLyricsTimelineProvider.shared : MockLyricsTimelineProvider()
+        #else
+        return LiveLyricsTimelineProvider.shared
+        #endif
     }
 
     func timeline(for playback: PlaybackStore) -> LyricsDisplayTimeline? {
@@ -252,6 +259,7 @@ enum TabletLyricsPresentationStyle: Equatable, Sendable {
 struct TabletLyricsView: View {
     @ObservedObject var controller: TabletLyricsController
     let style: TabletLyricsPresentationStyle
+    let sharedBackdrop: Bool
     let onExpand: (@MainActor () -> Void)?
     let onDismiss: (@MainActor () -> Void)?
     let onUserInteraction: (@MainActor () -> Void)?
@@ -269,12 +277,14 @@ struct TabletLyricsView: View {
     init(
         controller: TabletLyricsController,
         style: TabletLyricsPresentationStyle,
+        sharedBackdrop: Bool = false,
         onExpand: (@MainActor () -> Void)? = nil,
         onDismiss: (@MainActor () -> Void)? = nil,
         onUserInteraction: (@MainActor () -> Void)? = nil
     ) {
         self.controller = controller
         self.style = style
+        self.sharedBackdrop = sharedBackdrop
         self.onExpand = onExpand
         self.onDismiss = onDismiss
         self.onUserInteraction = onUserInteraction
@@ -732,10 +742,14 @@ struct TabletLyricsView: View {
             .padding(.vertical, tokens.spacingSmall)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(
-                Rectangle()
-                    .fill(tokens.hairline)
-                    .frame(height: 1)
-                    .accessibilityHidden(true),
+                Group {
+                    if !sharedBackdrop {
+                        Rectangle()
+                            .fill(tokens.hairline)
+                            .frame(height: 1)
+                            .accessibilityHidden(true)
+                    }
+                },
                 alignment: .bottom
             )
         }

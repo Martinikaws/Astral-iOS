@@ -11,6 +11,7 @@ import Combine
 final class PageChannel: ObservableObject {
     enum Failure: LocalizedError, Equatable {
         case unavailable, reloaded, rejected, timeout
+        case offline, navigationFailed, navigationTimedOut, bridgeUnavailable
 
         var errorDescription: String? {
             switch self {
@@ -18,6 +19,10 @@ final class PageChannel: ObservableObject {
             case .reloaded: return "The provider page changed. Try again."
             case .rejected: return "The music provider could not complete this action."
             case .timeout: return "The music provider took too long to respond."
+            case .offline: return CoreProviderFailure.offline.errorDescription
+            case .navigationFailed: return CoreProviderFailure.pageLoadFailed.errorDescription
+            case .navigationTimedOut: return CoreProviderFailure.pageLoadTimedOut.errorDescription
+            case .bridgeUnavailable: return CoreProviderFailure.bridgeUnavailable.errorDescription
             }
         }
     }
@@ -35,6 +40,7 @@ final class PageChannel: ObservableObject {
     private var pending: [Int: Pending] = [:]
     var event: (@MainActor ([String: Any]) -> Void)?
     var mediaEnded: (@MainActor (String) -> Void)?
+    var bridgeUnavailable: (@MainActor () -> Void)?
 
     func reset() {
         generation += 1
@@ -122,6 +128,8 @@ final class PageChannel: ObservableObject {
         case "ready":
             event?(message)
             ready = true
+        case "bridgeUnavailable":
+            if !ready { bridgeUnavailable?() }
         case "ended":
             if ready, let uri = message["uri"] as? String { mediaEnded?(uri) }
         case "result":
@@ -133,7 +141,14 @@ final class PageChannel: ObservableObject {
                 case 401: finish(id, with: .failure(CatalogFailure.expiredSession))
                 case 403: finish(id, with: .failure(CatalogFailure.forbidden))
                 case 429: finish(id, with: .failure(CatalogFailure.http(429)))
-                default: finish(id, with: .failure(Failure.rejected))
+                default:
+                    switch message["reason"] as? String {
+                    case "playerUnavailable": finish(id, with: .failure(PlaybackFailure.playerUnavailable))
+                    case "libraryUnavailable": finish(id, with: .failure(CoreProviderFailure.libraryUnavailable))
+                    case "libraryBusy": finish(id, with: .failure(CoreProviderFailure.libraryBusy))
+                    case "bridgeUnavailable": finish(id, with: .failure(Failure.bridgeUnavailable))
+                    default: finish(id, with: .failure(Failure.rejected))
+                    }
                 }
             }
         default:

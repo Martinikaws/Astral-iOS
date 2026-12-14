@@ -57,6 +57,23 @@ private struct ProviderSignInContent: View {
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
+    /// Maps `core.lastError` back to the `PageChannel.Failure` recorded when
+    /// `ProviderPage.Phase` enters `.failed(_:)` via `AstralCoreService`.
+    private var pageChannelFailure: PageChannel.Failure? {
+        guard let error = core.lastError, !error.isEmpty else { return nil }
+        for failure in [
+            PageChannel.Failure.timeout,
+            .reloaded,
+            .rejected,
+            .unavailable
+        ] {
+            if failure.errorDescription == error {
+                return failure
+            }
+        }
+        return nil
+    }
+
     private var statusTitle: String {
         switch core.signInState {
         case .idle, .connecting:
@@ -66,23 +83,48 @@ private struct ProviderSignInContent: View {
         case .signedIn:
             return "Signed in"
         case .failed:
-            return "Could not connect"
+            switch pageChannelFailure {
+            case .timeout:
+                return "Sign-in timed out"
+            case .reloaded:
+                return "\(provider.displayName) page reloaded"
+            case .rejected:
+                return "Could not initialize \(provider.displayName)"
+            case .unavailable:
+                return "Could not load \(provider.displayName)"
+            case nil:
+                if let error = core.lastError, !error.isEmpty {
+                    if error.localizedCaseInsensitiveContains("timed out") {
+                        return "Sign-in timed out"
+                    }
+                    if error.localizedCaseInsensitiveContains("offline") {
+                        return "You appear to be offline"
+                    }
+                }
+                return "Sign-in failed"
+            }
         }
     }
 
     private var statusDetail: String {
-        if let error = core.lastError, !error.isEmpty {
-            return error
-        }
         switch core.signInState {
         case .idle, .connecting:
-            return "Loading the sign-in page."
+            return "Loading the \(provider.displayName) page."
         case .needsSignIn:
+            if let error = core.lastError, !error.isEmpty {
+                return error
+            }
             return "Sign in on the page above. Astral continues automatically when the sign-in completes."
         case .signedIn:
             return "Opening Astral."
         case .failed:
-            return "Check your connection and tap Try Again."
+            if let error = core.lastError, !error.isEmpty {
+                if pageChannelFailure == .timeout {
+                    return "\(error) The \(provider.displayName) player did not finish loading. Tap Try Again."
+                }
+                return error
+            }
+            return "The \(provider.displayName) sign-in did not complete. Tap Try Again."
         }
     }
 

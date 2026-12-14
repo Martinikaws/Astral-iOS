@@ -753,10 +753,11 @@ struct TabletSquaredNowPlayingView: View {
             140,
             min(
                 columnWidth,
-                max(boxHeight - (isPodcast ? 280 : 230), 160),
+                max(boxHeight - (isPodcast ? 280 : 240), 160),
                 420
             )
         )
+        let isCompactSleeve = sleeveSide < TabletWindowMetrics.squaredSleeveCompactThreshold
 
         return VStack(spacing: 0) {
             squaredTopBar(track: track)
@@ -765,23 +766,44 @@ struct TabletSquaredNowPlayingView: View {
             Spacer(minLength: 8)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 14) {
-                    // Song Card Sleeve (18 pt corners + 42% bottom dark gradient + 40/52/40 overlaid transport)
+                VStack(spacing: 12) {
+                    // Song Card Sleeve (18 pt corners + 42% bottom dark gradient + overlaid transport).
+                    // Android v1.1.13 `SquaredPlayerScreen.kt:2963-3045`: shuffle and repeat flank
+                    // the transport over the sleeve when width >= 276 pt, and move below it when narrower.
                     ZStack(alignment: .bottom) {
-                        AstralArtworkView(
-                            url: track.artworkURL,
-                            accentHex: track.accentHex,
-                            fallbackSystemImage: isPodcast ? "mic.fill" : "music.note",
-                            cornerRadius: 18,
-                            iconFontSize: 56,
-                            showsHairline: false
-                        )
-                        .frame(width: sleeveSide, height: sleeveSide)
+                        if isPodcast {
+                            AstralArtworkView(
+                                url: track.artworkURL,
+                                accentHex: track.accentHex,
+                                fallbackSystemImage: "mic.fill",
+                                cornerRadius: 18,
+                                iconFontSize: 56,
+                                showsHairline: false
+                            )
+                            .frame(width: sleeveSide, height: sleeveSide)
+                        } else {
+                            Button {
+                                selectPanel(.lyrics)
+                            } label: {
+                                AstralArtworkView(
+                                    url: track.artworkURL,
+                                    accentHex: track.accentHex,
+                                    fallbackSystemImage: "music.note",
+                                    cornerRadius: 18,
+                                    iconFontSize: 56,
+                                    showsHairline: false
+                                )
+                                .frame(width: sleeveSide, height: sleeveSide)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Show lyrics for \(track.title)")
+                            .accessibilityHint("Switches the right panel to lyrics")
+                        }
 
                         LinearGradient(
                             colors: [
                                 Color.clear,
-                                Color.black.opacity(0.76)
+                                Color.black.opacity(0.60)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -790,14 +812,29 @@ struct TabletSquaredNowPlayingView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
 
-                        HStack(spacing: 18) {
-                            compactTransportPreviousButton(isPodcast: isPodcast, size: 40)
+                        if !isPodcast && !isCompactSleeve {
+                            HStack(spacing: 8) {
+                                squaredSleeveShuffleButton
 
-                            compactTransportPlayPauseButton(size: 52)
+                                compactTransportPreviousButton(isPodcast: false, size: 40)
 
-                            compactTransportNextButton(isPodcast: isPodcast, size: 40)
+                                compactTransportPlayPauseButton(size: 52)
+
+                                compactTransportNextButton(isPodcast: false, size: 40)
+
+                                squaredSleeveRepeatButton
+                            }
+                            .padding(.bottom, 12)
+                        } else {
+                            HStack(spacing: sleeveSide < 180 ? 8 : 16) {
+                                compactTransportPreviousButton(isPodcast: isPodcast, size: 40)
+
+                                compactTransportPlayPauseButton(size: 52)
+
+                                compactTransportNextButton(isPodcast: isPodcast, size: 40)
+                            }
+                            .padding(.bottom, 12)
                         }
-                        .padding(.bottom, 12)
                     }
                     .frame(width: sleeveSide, height: sleeveSide)
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -806,6 +843,13 @@ struct TabletSquaredNowPlayingView: View {
                             .stroke(tokens.hairline, lineWidth: 1)
                     )
                     .shadow(color: Color.black.opacity(0.42), radius: 18, x: 0, y: 10)
+
+                    if !isPodcast && isCompactSleeve {
+                        HStack(spacing: 24) {
+                            squaredSleeveShuffleButton
+                            squaredSleeveRepeatButton
+                        }
+                    }
 
                     // Scrubber + Times capped at 420 pt
                     scrubberSection(track: track)
@@ -1115,6 +1159,95 @@ struct TabletSquaredNowPlayingView: View {
         .disabled(playback.isAdPlaying)
         .opacity(playback.isAdPlaying ? 0.4 : 1)
         .accessibilityLabel(isPodcast ? "Skip forward 15 seconds" : "Next track")
+    }
+
+    /// Shuffle disc matching Android `CardToggle` (`SquaredPlayerScreen.kt:3103-3148`).
+    /// Note: Spotify playlist/Liked Songs Smart Shuffle long-press will attach here once Core
+    /// exposes live queue shuffle and Smart Shuffle APIs.
+    private var squaredSleeveShuffleButton: some View {
+        let isDisabled = !playback.supportsShuffleRepeat || playback.isAdPlaying
+        let hint: String = {
+            if playback.isAdPlaying {
+                return "Disabled during an ad"
+            }
+            return playback.supportsShuffleRepeat
+                ? "Toggles shuffle playback"
+                : "Not available during live playback"
+        }()
+
+        return squaredSleeveToggleButton(
+            systemImage: "shuffle",
+            isActive: playback.isShuffled,
+            isDisabled: isDisabled,
+            accessibilityLabel: playback.isShuffled ? "Shuffle on" : "Shuffle off",
+            accessibilityValue: playback.isShuffled ? "On" : "Off",
+            accessibilityHint: hint
+        ) {
+            registerOutsideInteraction()
+            playback.toggleShuffle()
+        }
+    }
+
+    /// Repeat disc matching Android `CardToggle` (`SquaredPlayerScreen.kt:3018-3023,3103-3148`).
+    private var squaredSleeveRepeatButton: some View {
+        let isRepeatActive = playback.repeatMode != .off
+        let isDisabled = !playback.supportsShuffleRepeat || playback.isAdPlaying
+        let hint: String = {
+            if playback.isAdPlaying {
+                return "Disabled during an ad"
+            }
+            return playback.supportsShuffleRepeat
+                ? "Cycles repeat mode"
+                : "Not available during live playback"
+        }()
+
+        return squaredSleeveToggleButton(
+            systemImage: playback.repeatMode.systemImage,
+            isActive: isRepeatActive,
+            isDisabled: isDisabled,
+            accessibilityLabel: playback.repeatMode.accessibilityLabel,
+            accessibilityValue: isRepeatActive ? "On" : "Off",
+            accessibilityHint: hint
+        ) {
+            registerOutsideInteraction()
+            playback.cycleRepeatMode()
+        }
+    }
+
+    private func squaredSleeveToggleButton(
+        systemImage: String,
+        isActive: Bool,
+        isDisabled: Bool,
+        accessibilityLabel: String,
+        accessibilityValue: String,
+        accessibilityHint: String,
+        action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button {
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(isActive ? .black : .white)
+                .frame(width: 48, height: 48)
+                .background(
+                    Circle()
+                        .fill(
+                            isActive
+                                ? Color.white.opacity(0.92)
+                                : Color.black.opacity(reduceTransparency ? 0.65 : 0.35)
+                        )
+                )
+                .contentShape(Circle())
+                .accessibilityHidden(true)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.4 : 1)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint(accessibilityHint)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     // MARK: - Podcast Upright Controls

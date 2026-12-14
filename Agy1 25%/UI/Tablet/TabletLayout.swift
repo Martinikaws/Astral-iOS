@@ -161,6 +161,60 @@ struct TabletWindowMetrics: Equatable, Hashable, Sendable {
         isPadIdiom && (isLarge || isShortAndWide)
     }
 
+    /// Android v1.1.13 `SquaredShell.kt:163`: the large-window Squared dock is active only when
+    /// `windowWidth >= 600` and `windowHeight >= 480` (`isLarge`), disabling scroll folding even
+    /// in its stacked narrow fallback. Shorter/smaller windows use the regular folding bar.
+    var usesSquaredTabletDock: Bool {
+        isPadIdiom && isLarge
+    }
+
+    /// Available horizontal width inside the Squared dock after system horizontal safe areas and
+    /// `16 pt` side margins (`SquaredTabletDock.kt:42-44`).
+    var squaredDockAvailableWidth: CGFloat {
+        max(0, windowWidth - safeAreaLeading - safeAreaTrailing - (2 * Self.squaredDockHorizontalMargin))
+    }
+
+    /// 40% share of the Squared dock width after the `8 pt` inter-pill gap (`SquaredTabletDock.kt:32`).
+    var squaredSplitTabsWidth: CGFloat {
+        max(0, (squaredDockAvailableWidth - Self.squaredTabletDockGap) * 0.4)
+    }
+
+    /// Side-by-side 40/60 Squared dock is used only in a large window when the tabs' share is
+    /// at least `240 pt` (`SquaredTabletDock.kt:29,70`).
+    var usesSquaredSplitDock: Bool {
+        usesSquaredTabletDock && squaredSplitTabsWidth >= Self.squaredTabletMinSplitTabsWidth
+    }
+
+    /// Bottom scroll clearance above `safeAreaBottom` for Squared pages (`SquaredTabletDock.kt:34-54`,
+    /// `SquaredShell.kt:231-241`), using the exact same `240 pt` split cutoff as the dock itself.
+    func squaredBottomContentClearanceAboveSafeArea(
+        hasPlayer: Bool,
+        isAccessibilitySize: Bool,
+        isKeyboardVisible: Bool
+    ) -> CGFloat {
+        if isKeyboardVisible {
+            return 0
+        }
+        if usesSquaredTabletDock {
+            let tabsHeight: CGFloat = isAccessibilitySize ? 84 : Self.squaredNavRowHeight
+            let playerHeight: CGFloat = isAccessibilitySize ? 116 : Self.squaredTabletMiniPlayerHeight
+            let contentHeight: CGFloat
+            if !hasPlayer {
+                contentHeight = tabsHeight
+            } else if usesSquaredSplitDock {
+                contentHeight = max(tabsHeight, playerHeight)
+            } else {
+                contentHeight = tabsHeight + Self.squaredTabletDockGap + playerHeight
+            }
+            return contentHeight + Self.squaredTabletDockGap + Self.squaredTabletClearanceScrollBreath
+        } else {
+            if hasPlayer {
+                return isAccessibilitySize ? 236 : 151
+            }
+            return isAccessibilitySize ? 112 : 81
+        }
+    }
+
     func usesTabletShell(for look: AstralLookID) -> Bool {
         switch look {
         case .basic, .starryNight, .squared:
@@ -323,10 +377,17 @@ struct TabletWindowMetrics: Equatable, Hashable, Sendable {
     static let starryNavigationInsetFloor: CGFloat = 15
     static let squaredDockHorizontalMargin: CGFloat = 16
     static let squaredDockBottomOffset: CGFloat = 8
+    static let squaredTabletDockGap: CGFloat = 8
+    static let squaredTabletMinSplitTabsWidth: CGFloat = 240
+    static let squaredStackedPlayerMaxWidth: CGFloat = 640
+    static let squaredStackedTabsMaxWidth: CGFloat = 320
+    static let squaredTabletMiniPlayerHeight: CGFloat = 64
+    static let squaredTabletClearanceScrollBreath: CGFloat = 16
     static let squaredNavRowHeight: CGFloat = 61
     static let squaredAccessoryGap: CGFloat = 14
     static let squaredFoldedCircleWithPlayer: CGFloat = 48
     static let squaredFoldedCircleWithoutPlayer: CGFloat = 61
+    static let squaredSleeveCompactThreshold: CGFloat = 276
     static let basicPlayerColumnMaxWidth: CGFloat = 520
     static let basicPlayerPaneMaxWidth: CGFloat = 560
     static let basicPlayerPaneGap: CGFloat = 72

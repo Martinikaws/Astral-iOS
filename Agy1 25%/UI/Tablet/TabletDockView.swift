@@ -540,6 +540,7 @@ struct TabletSquaredDockView: View {
 
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
+    @Environment(\.tabletMetrics) private var tabletMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -601,7 +602,9 @@ struct TabletSquaredDockView: View {
             EmptyView()
         } else {
             Group {
-                if isFolded {
+                if tabletMetrics.usesSquaredTabletDock {
+                    tabletLargeDock
+                } else if isFolded {
                     foldedDock
                 } else {
                     unfoldedDock
@@ -609,7 +612,67 @@ struct TabletSquaredDockView: View {
             }
             .padding(.horizontal, TabletWindowMetrics.squaredDockHorizontalMargin)
             .padding(.bottom, TabletWindowMetrics.squaredDockBottomOffset)
-            .animation(foldAnimation, value: isFolded)
+            .animation(
+                tabletMetrics.usesSquaredTabletDock ? nil : foldAnimation,
+                value: isFolded
+            )
+        }
+    }
+
+    /// Android v1.1.13 `SquaredTabletDock.kt`:
+    /// - When the tabs' 40% share is >= 240 pt, lay out tabs (40%) and player (60%) side by side
+    ///   with an 8 pt gap, or center the tabs pill when idle.
+    /// - Below the 240 pt fit cutoff in a large window, stack player (capped at 640 pt) over tabs
+    ///   (capped at 320 pt) with an 8 pt gap, still without scroll folding.
+    @ViewBuilder
+    private var tabletLargeDock: some View {
+        if tabletMetrics.usesSquaredSplitDock {
+            let tabsWidth = tabletMetrics.squaredSplitTabsWidth
+            if let track = activeTrack {
+                HStack(alignment: .center, spacing: TabletWindowMetrics.squaredTabletDockGap) {
+                    unfoldedTabBar
+                        .frame(width: tabsWidth)
+
+                    TabletSquaredMiniPlayerView(
+                        track: track,
+                        isFolded: false,
+                        isTabletDock: true,
+                        onTapOpen: onOpenPlayer,
+                        onVerticalDragChanged: onMiniPlayerVerticalDragChanged,
+                        onVerticalDragEnded: onMiniPlayerVerticalDragEnded
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+
+                    unfoldedTabBar
+                        .frame(width: tabsWidth)
+
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(alignment: .center, spacing: TabletWindowMetrics.squaredTabletDockGap) {
+                if let track = activeTrack {
+                    TabletSquaredMiniPlayerView(
+                        track: track,
+                        isFolded: false,
+                        isTabletDock: true,
+                        onTapOpen: onOpenPlayer,
+                        onVerticalDragChanged: onMiniPlayerVerticalDragChanged,
+                        onVerticalDragEnded: onMiniPlayerVerticalDragEnded
+                    )
+                    .frame(maxWidth: TabletWindowMetrics.squaredStackedPlayerMaxWidth)
+                }
+
+                unfoldedTabBar
+                    .frame(maxWidth: TabletWindowMetrics.squaredStackedTabsMaxWidth)
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 

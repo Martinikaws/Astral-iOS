@@ -7,6 +7,6 @@ let package = Package(
     platforms: [.iOS(.v15)],
     targets: [
         .target(name: "AstralCore", path: "Core"),
-        .testTarget(name: "CoreTests", dependencies: ["AstralCore"], path: "Tests")
+        .testTarget(name: "CoreTests", dependencies: ["AstralCore"], path: "Tests", resources: [.copy("Fixtures")])
     ]
 )

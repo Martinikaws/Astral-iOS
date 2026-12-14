@@ -17,6 +17,7 @@ final class SpotifyWebSession {
 
     private var requestedTrack: (uri: String, generation: Int)?
     private var selectionRevision = 0
+    private var likeWrites = Set<String>()
     let page: ProviderPage
     private let searchHash: String
 
@@ -28,8 +29,13 @@ final class SpotifyWebSession {
     func isSignedIn() async throws -> Bool {
         // A ready event already follows a fresh page load. Avoid reloading again
         // inside that event when the account still needs interactive sign-in.
-        do { return try await checkToken() }
-        catch CatalogFailure.expiredSession { return false }
+        do {
+            return try await checkToken()
+        } catch CatalogFailure.expiredSession {
+            return false
+        } catch CatalogFailure.signedOut {
+            return false
+        }
     }
 
     private func checkToken() async throws -> Bool {
@@ -41,15 +47,27 @@ final class SpotifyWebSession {
 
     private func read<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
         let generation = page.channel.generation
-        return try await authenticatedRead(refresh: {
-            // While a track is active, ask the page's token provider again without
-            // tearing down the player. Otherwise a reload replaces its stale session.
-            if self.requestedTrack?.generation != generation {
-                try await self.page.renewSession(from: generation)
-            } else if self.page.channel.generation != generation {
-                throw PageChannel.Failure.reloaded
-            }
-        }, operation: operation)
+        let scope = page.requestScope
+        do {
+            return try await authenticatedRead(refresh: {
+                try self.page.checkRequestScope(scope)
+                // While a track is active, ask the page's token provider again without
+                // tearing down the player. Otherwise a reload replaces its stale session.
+                if self.requestedTrack?.generation != generation {
+                    try await self.page.renewSession(from: generation)
+                } else if self.page.channel.generation != generation {
+                    throw PageChannel.Failure.reloaded
+                }
+            }, operation: {
+                try self.page.checkRequestScope(scope)
+                let result = try await operation()
+                try self.page.checkRequestScope(scope)
+                return result
+            })
+        } catch {
+            try page.checkRequestScope(scope)
+            throw error
+        }
     }
 
     func search(_ term: String) async throws -> [CatalogSong] {
@@ -66,8 +84,10 @@ final class SpotifyWebSession {
         let operation: (name: String, hash: String)
         switch kind {
         case .album:
+            // Android api-spotify/src/main/resources/spotify/gql-ops.json:584.
             operation = ("searchAlbums", "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9")
         case .playlist:
+            // Android api-spotify/src/main/resources/spotify/gql-ops.json:628.
             operation = ("searchPlaylists", "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1")
         }
         let answer = try await catalog(operation.name, hash: operation.hash,
@@ -88,6 +108,7 @@ final class SpotifyWebSession {
         case "album":
             var albumVariables = variables
             albumVariables["locale"] = ""
+            // Android api-spotify/src/main/resources/spotify/gql-ops.json:272.
             let answer = try await catalog("getAlbum",
                 hash: "11c9cad9cb24c4f9e25ef9456f68621cfd6006a90f679e729c1d2f2fd70dfe16",
                 variables: albumVariables)
@@ -95,6 +116,7 @@ final class SpotifyWebSession {
         case "playlist":
             var playlistVariables = variables
             playlistVariables["includeEpisodeContentRatingsV2"] = true
+            // Android api-spotify/src/main/resources/spotify/gql-ops.json:260.
             let answer = try await catalog("fetchPlaylistContents",
                 hash: "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf",
                 variables: playlistVariables)
@@ -104,31 +126,130 @@ final class SpotifyWebSession {
         }
     }
 
-    private func catalog(_ name: String, hash: String, variables: [String: Any]) async throws -> CatalogRead.Object {
+    func libraryCollections(kind: CatalogCollection.Kind?, offset: Int,
+                            limit: Int) async throws -> LibraryPage<LibraryCollection> {
+        // Android api-spotify/src/main/resources/spotify/gql-ops.json:384.
+        let answer = try await catalog("libraryV3",
+            hash: "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455",
+            variables: CatalogRead.spotifyLibraryVariables(kind: kind, offset: offset, limit: limit),
+            allowPartial: false)
+        return try CatalogRead.spotifyLibraryCollections(answer, kind: kind, offset: offset, limit: limit)
+    }
+
+    func likedTracks(offset: Int, limit: Int) async throws -> LibraryPage<LibraryTrack> {
+        // Android api-spotify/src/main/resources/spotify/gql-ops.json:252.
+        let answer = try await catalog("fetchLibraryTracks",
+            hash: "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240",
+            variables: ["offset": offset, "limit": limit], allowPartial: false)
+        return try CatalogRead.spotifyLikedTracks(answer, offset: offset, limit: limit)
+    }
+
+    func isTrackLiked(_ uri: String) async throws -> Bool {
         try await read {
-            let generation = self.page.channel.generation
-            guard try await self.checkToken() else { throw CatalogFailure.signedOut }
+            let generation = try await self.authenticatedGeneration()
+            return try await Self.trackLiked(uri, request: { method, args in
+                guard self.page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
+                return try await self.page.request(method, args: args)
+            })
+        }
+    }
+
+    func setTrackLiked(_ liked: Bool, trackURI uri: String, scope: Int) async throws {
+        try page.checkRequestScope(scope)
+        guard likeWrites.insert(uri).inserted else { throw CoreProviderFailure.libraryBusy }
+        defer { likeWrites.remove(uri) }
+
+        // Reconnect before dispatch if needed. The mutation and its confirmation
+        // are bound to that page and cannot renew or replay the write.
+        let generation = try await read { try await self.authenticatedGeneration() }
+        try await Self.writeTrackLike(liked, uri: uri, request: { method, args in
+            try self.page.checkRequestScope(scope)
+            guard self.page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
+            let value = try await self.page.request(method, args: args)
+            try self.page.checkRequestScope(scope)
+            return value
+        })
+    }
+
+    static func validateLibraryPage(offset: Int, limit: Int) throws {
+        guard (1...50).contains(limit), (0...Int(Int32.max)).contains(offset) else {
+            throw CoreProviderFailure.invalidRequest
+        }
+    }
+
+    static func validateTrackURI(_ uri: String) throws {
+        let prefix = "spotify:track:"
+        guard uri.hasPrefix(prefix), SpotifySession.validID(String(uri.dropFirst(prefix.count))) else {
+            throw CoreProviderFailure.invalidRequest
+        }
+    }
+
+    private func authenticatedGeneration() async throws -> Int {
+        let generation = page.channel.generation
+        guard try await checkToken() else { throw CatalogFailure.signedOut }
+        guard page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
+        return generation
+    }
+
+    typealias LibraryRequest = @MainActor (String, CatalogRead.Object) async throws -> Any
+
+    private static func trackLiked(_ uri: String, request: LibraryRequest) async throws -> Bool {
+        let value = try await request("library.contains", ["uri": uri])
+        guard let flags = value as? [Bool], flags.count == 1 else { throw CatalogFailure.malformed }
+        return flags[0]
+    }
+
+    static func writeTrackLike(_ liked: Bool, uri: String, request: LibraryRequest,
+                               wait: @MainActor () async throws -> Void = {
+                                   try await Task.sleep(nanoseconds: 400_000_000)
+                               }) async throws {
+        try Task.checkCancellation()
+        do {
+            let acknowledgement = try await request(liked ? "library.add" : "library.remove", ["uri": uri])
+            guard acknowledgement as? Bool == true else { throw CatalogFailure.provider }
+            for attempt in 0..<4 {
+                if attempt > 0 { try await wait() }
+                try Task.checkCancellation()
+                if try await trackLiked(uri, request: request) == liked { return }
+            }
+        } catch PageChannel.Failure.timeout {
+            throw CoreProviderFailure.libraryChangeUnconfirmed
+        }
+        throw CoreProviderFailure.libraryChangeUnconfirmed
+    }
+
+    private func catalog(_ name: String, hash: String, variables: [String: Any],
+                         allowPartial: Bool = true) async throws -> CatalogRead.Object {
+        try await read {
+            let generation = try await self.authenticatedGeneration()
             guard self.page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
             let value = try await self.page.request("catalog", args: [
                 "name": name, "hash": hash, "variables": variables
             ])
             guard let object = value as? CatalogRead.Object else { throw CatalogFailure.malformed }
-            return try CatalogRead.checked(object)
+            return try CatalogRead.checked(object, allowPartial: allowPartial)
         }
     }
 
     func play(_ song: CatalogSong) async throws {
         _ = try SpotifySession.webTrackURL(for: song)
+        let scope = page.requestScope
         selectionRevision += 1
         let request = selectionRevision
-        let signedIn = try await read { try await self.checkToken() }
+        let generation = try await read { try await self.authenticatedGeneration() }
+        try page.checkRequestScope(scope)
         guard request == selectionRevision else { throw CancellationError() }
-        guard signedIn else { throw CatalogFailure.signedOut }
-        let generation = page.channel.generation
-        _ = try await page.request("play", args: ["uri": song.uri])
-        try Task.checkCancellation()
+        guard page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
+        let acknowledgement: Any
+        do {
+            acknowledgement = try await page.request("play", args: ["uri": song.uri])
+        } catch PageChannel.Failure.rejected {
+            throw PlaybackFailure.loadingFailed
+        }
+        try page.checkRequestScope(scope)
         guard page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
         guard request == selectionRevision else { throw CancellationError() }
+        guard acknowledgement as? Bool == true else { throw PlaybackFailure.loadingFailed }
         requestedTrack = (song.uri, generation)
     }
 
@@ -163,9 +284,8 @@ final class SpotifyWebSession {
     }
 
     private func transport(_ command: String, position: TimeInterval? = nil) async throws {
-        guard let requestedTrack, requestedTrack.generation == page.channel.generation else {
-            throw PageChannel.Failure.unavailable
-        }
+        guard let requestedTrack else { throw PlaybackFailure.unavailable }
+        guard requestedTrack.generation == page.channel.generation else { throw PageChannel.Failure.reloaded }
         var args: [String: Any] = ["uri": requestedTrack.uri]
         if let position { args["milliseconds"] = Int64(position * 1000) }
         _ = try await page.request(command, args: args)
@@ -199,41 +319,80 @@ final class SpotifyWebSession {
             if (!registry?._map || typeof registry.resolve !== "function") return false;
             const service = name => {
                 const key = Array.from(registry._map.keys()).find(key => key?.description === name);
-                if (!key) throw new Error("Service unavailable");
-                return registry.resolve(key);
+                return key ? registry.resolve(key) : null;
             };
             const post = message => window.__mspHostPost(JSON.stringify(message));
+            const player = method => {
+                const api = service("PlayerAPI");
+                if (typeof api?.getState !== "function" || typeof api?.[method] !== "function") {
+                    throw {reason: "playerUnavailable"};
+                }
+                return api;
+            };
+            const validTrack = uri => typeof uri === "string" && /^spotify:track:[A-Za-z0-9]{22}$/.test(uri);
+            // Android api-spotify/src/main/resources/bridge/player-bridge.js:95,548-550.
+            const library = (method, args) => {
+                if (!validTrack(args.uri)) throw new Error("Invalid track");
+                const api = service("LibraryAPI");
+                if (typeof api?.[method] !== "function") throw {reason: "libraryUnavailable"};
+                return api;
+            };
+            const pendingLikes = new Set();
+            const changeLike = async (method, args) => {
+                const api = library(method, args);
+                if (pendingLikes.has(args.uri)) throw {reason: "libraryBusy"};
+                pendingLikes.add(args.uri);
+                try {
+                    const outcome = await api[method]({uris: [args.uri]});
+                    if (outcome === false) throw new Error("Library change rejected");
+                    return true;
+                } finally {
+                    pendingLikes.delete(args.uri);
+                }
+            };
             const isAd = item => item?.type === "ad" || item?.uri?.startsWith("spotify:ad:") === true ||
                 item?.provider === "ad" || !!item?.advertiser || item?.metadata?.is_advertisement === true ||
                 item?.metadata?.is_advertisement === "true" || !!item?.metadata?.ad_id;
-            const selectedPlayer = args => {
-                const player = service("PlayerAPI");
-                const item = player.getState()?.item;
+            const selectedPlayer = (method, args) => {
+                const api = player(method);
+                const item = api.getState()?.item;
                 if (!item || isAd(item) || item.uri !== args.uri) throw new Error("Track changed");
-                return player;
+                return api;
             };
             const commands = {
                 signedIn: async () => {
-                    const token = await service("TokenProvider").getToken();
+                    const provider = service("TokenProvider");
+                    if (typeof provider?.getToken !== "function") throw {reason: "bridgeUnavailable"};
+                    const token = await provider.getToken();
                     if (!token?.accessToken || token.isAnonymous === true) return false;
                     if (Number.isFinite(token.accessTokenExpirationTimestampMs) &&
                         token.accessTokenExpirationTimestampMs <= Date.now()) throw {status: 401};
                     return true;
                 },
                 catalog: args => {
-                    if (!["searchTracks", "searchAlbums", "searchPlaylists", "getAlbum", "fetchPlaylistContents"].includes(args.name) ||
+                    if (!["searchTracks", "searchAlbums", "searchPlaylists", "getAlbum", "fetchPlaylistContents",
+                        "libraryV3", "fetchLibraryTracks"].includes(args.name) ||
                         !/^[a-f0-9]{64}$/.test(args.hash)) throw new Error("Invalid operation");
                     return platform.getGraphQLLoader()({
                         name: args.name, operation: "query", sha256Hash: args.hash, value: null
                     }, args.variables);
                 },
+                "library.contains": async args => {
+                    const flags = await library("contains", args).contains(args.uri);
+                    if (!Array.isArray(flags) || flags.length !== 1 || typeof flags[0] !== "boolean") {
+                        throw new Error("Invalid library membership");
+                    }
+                    return flags;
+                },
+                "library.add": args => changeLike("add", args),
+                "library.remove": args => changeLike("remove", args),
                 play: async args => {
-                    if (!/^spotify:track:[A-Za-z0-9]{22}$/.test(args.uri)) throw new Error("Invalid track");
-                    await service("PlayerAPI").play({uri: args.uri}, {}, {});
+                    if (!validTrack(args.uri)) throw new Error("Invalid track");
+                    await player("play").play({uri: args.uri}, {}, {});
                     return true;
                 },
                 state: () => {
-                    const state = service("PlayerAPI").getState();
+                    const state = player("getState").getState();
                     if (!state?.item) return null;
                     const seconds = ms => Number.isFinite(ms) && ms >= 0 ? ms / 1000 : 0;
                     const duration = seconds(state.duration);
@@ -252,16 +411,16 @@ final class SpotifyWebSession {
                     };
                 },
                 pause: async args => {
-                    await selectedPlayer(args).pause();
+                    await selectedPlayer("pause", args).pause();
                     return true;
                 },
                 resume: async args => {
-                    await selectedPlayer(args).resume();
+                    await selectedPlayer("resume", args).resume();
                     return true;
                 },
                 seek: async args => {
                     if (!Number.isSafeInteger(args.milliseconds) || args.milliseconds < 0) throw new Error();
-                    await selectedPlayer(args).seekTo(args.milliseconds);
+                    await selectedPlayer("seekTo", args).seekTo(args.milliseconds);
                     return true;
                 }
             };
@@ -296,7 +455,9 @@ final class SpotifyWebSession {
                         post({type: "result", id, ok: true, value: await commands[method](args)});
                     } catch (error) {
                         const status = Number(error?.status || error?.response?.status || error?.statusCode);
-                        post({type: "result", id, ok: false, status: [401,403,429].includes(status) ? status : 0});
+                        const reason = ["playerUnavailable", "libraryUnavailable", "libraryBusy", "bridgeUnavailable"]
+                            .includes(error?.reason) ? error.reason : null;
+                        post({type: "result", id, ok: false, status: [401,403,429].includes(status) ? status : 0, reason});
                     }
                 }
             };
@@ -304,10 +465,17 @@ final class SpotifyWebSession {
             return true;
         }
 
-        if (install()) return;
+        const tryInstall = () => {
+            try { return install(); } catch (_) { return false; }
+        };
+        if (tryInstall()) return;
         let attempts = 0;
         const timer = setInterval(() => {
-            if (install() || ++attempts >= 80) clearInterval(timer);
+            if (tryInstall()) clearInterval(timer);
+            else if (++attempts >= 80) {
+                clearInterval(timer);
+                window.__mspHostPost(JSON.stringify({type: "bridgeUnavailable"}));
+            }
         }, 500);
     })();
     """

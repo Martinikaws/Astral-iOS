@@ -56,8 +56,15 @@ final class CatalogStore: ObservableObject {
 
     // MARK: - Mode
 
-    /// True only with no core attached: previews, tests and the debug-only offline provider.
-    var isMock: Bool { core == nil }
+    /// True only in DEBUG builds with no core attached: previews, tests and the debug-only offline provider.
+    /// Release builds never expose sample catalog entries.
+    var isMock: Bool {
+        #if DEBUG
+        return core == nil
+        #else
+        return false
+        #endif
+    }
 
     func attach(core newCore: AstralCoreService?) {
         if core === newCore { return }
@@ -100,10 +107,10 @@ final class CatalogStore: ObservableObject {
         isMock ? MockCatalog.homeShortcuts : []
     }
 
-    /// Static genre discovery tiles shown before the user types a search query.
-    /// In live mode, tapping a category runs a real `CatalogService.search(_:)` for that genre.
+    /// Sample genre discovery tiles are shown only in DEBUG preview/offline mode.
+    /// Live and Release builds show no hardcoded sample categories.
     var browseCategories: [BrowseCategoryItem] {
-        MockCatalog.browseCategories
+        isMock ? MockCatalog.browseCategories : []
     }
 
     func loadHome(force: Bool = false) async {
@@ -148,10 +155,14 @@ final class CatalogStore: ObservableObject {
 
     func search(_ term: String) async throws -> SearchOutcome {
         guard let core else {
+            #if DEBUG
             return SearchOutcome(
                 tracks: MockCatalog.searchTracks(matching: term),
                 cards: MockCatalog.searchCards(matching: term)
             )
+            #else
+            throw CatalogFailure.signedOut
+            #endif
         }
 
         let (songs, collections) = try await core.searchCatalog(term)
@@ -182,7 +193,11 @@ final class CatalogStore: ObservableObject {
 
     func tracks(forCollectionID id: String) async throws -> [TrackItem] {
         guard let core else {
+            #if DEBUG
             return MockCatalog.tracks(forCollectionID: id)
+            #else
+            throw CatalogFailure.signedOut
+            #endif
         }
         guard let collection = registry.collection(for: id) else {
             throw CatalogStoreError.unknownCollection
@@ -193,11 +208,15 @@ final class CatalogStore: ObservableObject {
         return songs.map { TrackItem($0) }
     }
 
-    /// Browse categories are static genre tiles; in live mode they run a song search for the genre name.
+    /// Runs a live song search for a category title (or falls back to sample data in DEBUG preview mode only).
     func tracks(forCategoryTitle title: String, categoryID: String) async throws -> [TrackItem] {
         guard let core else {
+            #if DEBUG
             let matched = MockCatalog.tracks(forCollectionID: categoryID)
             return matched.isEmpty ? MockCatalog.tracks : matched
+            #else
+            throw CatalogFailure.signedOut
+            #endif
         }
         let songs = try await catalogSearch(title, using: core)
         try requireCurrent(core)
@@ -207,8 +226,12 @@ final class CatalogStore: ObservableObject {
 
     func tracks(forArtistName name: String) async throws -> [TrackItem] {
         guard let core else {
+            #if DEBUG
             let matched = MockCatalog.tracks(forArtistName: name)
             return matched.isEmpty ? MockCatalog.tracks : matched
+            #else
+            throw CatalogFailure.signedOut
+            #endif
         }
         let songs = try await catalogSearch(name, using: core)
         try requireCurrent(core)

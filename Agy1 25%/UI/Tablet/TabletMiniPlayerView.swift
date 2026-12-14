@@ -562,6 +562,7 @@ struct TabletSquaredMiniPlayerView: View {
 
     let track: TrackItem
     let isFolded: Bool
+    let isTabletDock: Bool
     let onTapOpen: @MainActor () -> Void
     let onVerticalDragChanged: @MainActor (CGFloat) -> Void
     let onVerticalDragEnded: @MainActor (CGFloat, CGFloat) -> Void
@@ -580,12 +581,14 @@ struct TabletSquaredMiniPlayerView: View {
     init(
         track: TrackItem,
         isFolded: Bool = false,
+        isTabletDock: Bool = false,
         onTapOpen: @escaping @MainActor () -> Void,
         onVerticalDragChanged: @escaping @MainActor (CGFloat) -> Void = { _ in },
         onVerticalDragEnded: @escaping @MainActor (CGFloat, CGFloat) -> Void = { _, _ in }
     ) {
         self.track = track
         self.isFolded = isFolded
+        self.isTabletDock = isTabletDock
         self.onTapOpen = onTapOpen
         self.onVerticalDragChanged = onVerticalDragChanged
         self.onVerticalDragEnded = onVerticalDragEnded
@@ -629,11 +632,17 @@ struct TabletSquaredMiniPlayerView: View {
     }
 
     private var controlSlotSide: CGFloat {
-        isFolded ? 36 : 40
+        if isFolded {
+            return 36
+        }
+        return isTabletDock ? 48 : 40
     }
 
     private var pillShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 24, style: .continuous)
+        RoundedRectangle(
+            cornerRadius: (isTabletDock && !isFolded) ? 32 : 24,
+            style: .continuous
+        )
     }
 
     var body: some View {
@@ -641,6 +650,11 @@ struct TabletSquaredMiniPlayerView: View {
             contentLayout
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, verticalPadding)
+                .frame(
+                    minHeight: (isTabletDock && !isFolded)
+                        ? TabletWindowMetrics.squaredTabletMiniPlayerHeight
+                        : nil
+                )
                 .overlay(alignment: .bottom) {
                     progressBar
                 }

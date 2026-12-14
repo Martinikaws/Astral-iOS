@@ -40,7 +40,14 @@ struct WordSyncedLyricsView: View {
     }
 
     private var activeProvider: any LyricsTimelineProviding {
-        customProvider ?? (playback.isLive ? LiveLyricsTimelineProvider.shared : MockLyricsTimelineProvider())
+        if let customProvider {
+            return customProvider
+        }
+        #if DEBUG
+        return playback.isLive ? LiveLyricsTimelineProvider.shared : MockLyricsTimelineProvider()
+        #else
+        return LiveLyricsTimelineProvider.shared
+        #endif
     }
 
     private var tokens: AstralLookTokens { lookStore.tokens }

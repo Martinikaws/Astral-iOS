@@ -10,10 +10,12 @@ import WebKit
 /// Retain one service for the selected provider. Present signInView while sign-in
 /// is required, then observe signInState, queue and playback on this same object.
 @MainActor
-final class AstralCoreService: ObservableObject {
-    enum SignInState: Equatable { case idle, connecting, needsSignIn, signedIn, failed }
+public final class AstralCoreService: ObservableObject {
+    public enum SignInState: Equatable, Sendable { case idle, connecting, needsSignIn, signedIn, failed }
 
-    @Published private(set) var signInState: SignInState = .idle
+    @Published public private(set) var signInState: SignInState = .idle
+    @Published public private(set) var signInFailure: CoreProviderFailure?
+    @Published public private(set) var playbackFailure: CoreProviderFailure?
     @Published private(set) var queue = AstralPlaybackQueue()
     @Published private(set) var lastError: String?
     @Published private(set) var lastPlaybackError: String?
@@ -33,6 +35,7 @@ final class AstralCoreService: ObservableObject {
     private let audio = AVAudioSession.sharedInstance()
     private let tasks = ServiceTasks()
     private let notifications = CoreNotifications()
+    private var endedProviderSession = false
     private(set) var revision = 0
     private var stateRequest = 0
     private var webActive = false
@@ -101,16 +104,28 @@ final class AstralCoreService: ObservableObject {
     var provider: ProviderPage.Site { session.page.site }
 
     func restoreSession() {
-        guard !webActive, !isChangingTrack else { return }
+        guard !endedProviderSession, !webActive, !isChangingTrack, session.page.phase != .loading else { return }
         lastError = nil
+        signInFailure = nil
         session.page.open()
     }
 
     func beginSignIn() {
-        guard !isChangingTrack else { return }
+        guard !endedProviderSession, !isChangingTrack else { return }
         if webActive { stop() }
         lastError = nil
+        signInFailure = nil
         session.page.beginSignIn()
+    }
+
+    /// Call when discarding this service for sign-out, an account switch or cancelled sign-in.
+    public func endProviderSession() {
+        guard !endedProviderSession else { return }
+        endedProviderSession = true
+        stop()
+        session.page.close()
+        signInFailure = nil
+        lastError = nil
     }
 
     private func pageChanged(_ phase: ProviderPage.Phase) {
@@ -118,19 +133,28 @@ final class AstralCoreService: ObservableObject {
         switch phase {
         case .idle: signInState = .idle
         case .loading:
-            if !webActive || signInState != .signedIn { signInState = .connecting }
-        case .interactive: signInState = .needsSignIn
+            if signInState != .signedIn || (!webActive && !session.page.isRenewing) {
+                signInFailure = nil
+                signInState = .connecting
+            }
+        case .interactive:
+            if signInState == .signedIn || session.page.isRenewing { signInFailure = .signInRequired }
+            signInState = .needsSignIn
         case .failed(let reason):
+            signInFailure = CoreProviderFailure.from(reason)
             signInState = .failed
             record(reason)
         case .ready:
+            let generation = session.page.channel.generation
             tasks.signInCheck = Task { @MainActor [weak self, session] in
                 do {
                     let signedIn = try await session.signedIn()
-                    guard let self, !Task.isCancelled else { return }
+                    guard let self, !Task.isCancelled, generation == session.page.channel.generation else { return }
+                    self.signInFailure = signedIn ? nil : .signInRequired
                     self.signInState = signedIn ? .signedIn : .needsSignIn
                 } catch {
-                    guard let self, !Task.isCancelled else { return }
+                    guard let self, !Task.isCancelled, generation == session.page.channel.generation else { return }
+                    self.signInFailure = CoreProviderFailure.from(error)
                     self.signInState = .failed
                     self.record(error)
                 }
@@ -139,7 +163,7 @@ final class AstralCoreService: ObservableObject {
     }
 
     func search(_ term: String) async throws -> [CatalogSong] {
-        try await catalog {
+        try await catalog { _ in
             switch session {
             case .spotify(let account): return try await account.search(term)
             case .youtubeMusic(let account): return try await account.search(term)
@@ -148,7 +172,7 @@ final class AstralCoreService: ObservableObject {
     }
 
     func searchCollections(_ term: String, kind: CatalogCollection.Kind) async throws -> [CatalogCollection] {
-        try await catalog {
+        try await catalog { _ in
             switch session {
             case .spotify(let account): return try await account.searchCollections(term, kind: kind)
             case .youtubeMusic(let account):
@@ -160,33 +184,36 @@ final class AstralCoreService: ObservableObject {
 
     /// Searches playlists and albums together (one request on YouTube Music, two on Spotify with partial fallback).
     func searchCollections(_ term: String) async throws -> [CatalogCollection] {
-        try await catalog {
+        try await catalog { scope in
             switch session {
             case .spotify(let account):
-                var combined: [CatalogCollection] = []
-                var firstError: Error?
-                for kind in [CatalogCollection.Kind.playlist, CatalogCollection.Kind.album] {
-                    do {
-                        combined.append(contentsOf: try await account.searchCollections(term, kind: kind))
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
-                            throw error
-                        }
-                        if firstError == nil { firstError = error }
-                    }
-                }
-                if combined.isEmpty, let firstError { throw firstError }
-                return combined
+                return try await spotifySearchCollections(term, account: account, scope: scope)
             case .youtubeMusic(let account):
                 return try await account.searchCollections(term)
             }
         }
     }
 
+    private func spotifySearchCollections(_ term: String, account: SpotifyWebSession,
+                                          scope: Int) async throws -> [CatalogCollection] {
+        var combined: [CatalogCollection] = []
+        var firstError: Error?
+        for kind in [CatalogCollection.Kind.playlist, .album] {
+            try session.page.checkRequestScope(scope)
+            do {
+                combined.append(contentsOf: try await account.searchCollections(term, kind: kind))
+            } catch {
+                try session.page.checkRequestScope(scope)
+                guard Self.allowsPartialCatalog(after: error) else { throw error }
+                if firstError == nil { firstError = error }
+            }
+        }
+        if combined.isEmpty, let firstError { throw firstError }
+        return combined
+    }
+
     func browse(_ collection: CatalogCollection) async throws -> [CatalogSong] {
-        try await catalog {
+        try await catalog { _ in
             switch session {
             case .spotify(let account): return try await account.browse(uri: collection.uri)
             case .youtubeMusic(let account): return try await account.browse(collection)
@@ -195,33 +222,72 @@ final class AstralCoreService: ObservableObject {
     }
 
     func searchCatalog(_ term: String) async throws -> (songs: [CatalogSong], collections: [CatalogCollection]) {
-        if case .youtubeMusic(let account) = session {
-            return try await catalog { try await account.searchCatalog(term) }
-        }
-        let songs = try await search(term)
-        do {
-            return (songs, try await searchCollections(term))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            try Task.checkCancellation()
-            if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
-                throw error
+        try await catalog { scope in
+            switch session {
+            case .spotify(let account):
+                let songs = try await account.search(term)
+                try session.page.checkRequestScope(scope)
+                do {
+                    return (songs, try await spotifySearchCollections(term, account: account, scope: scope))
+                } catch {
+                    try session.page.checkRequestScope(scope)
+                    guard !songs.isEmpty, Self.allowsPartialCatalog(after: error) else { throw error }
+                    return (songs, [])
+                }
+            case .youtubeMusic(let account):
+                return try await account.searchCatalog(term)
             }
-            return (songs, [])
         }
     }
 
-    private func catalog<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
+    private static func allowsPartialCatalog(after error: Error) -> Bool {
+        switch CoreProviderFailure.from(error) {
+        case nil, .signInRequired?, .pageChanged?: return false
+        default: return true
+        }
+    }
+
+    public var libraryCapabilities: LibraryCapabilities { session.libraryCapabilities }
+
+    public func libraryCollections(kind: CatalogCollection.Kind? = nil, offset: Int = 0,
+                                   limit: Int = 30) async throws -> LibraryPage<LibraryCollection> {
+        let account = try session.spotifyLibrary()
+        try SpotifyWebSession.validateLibraryPage(offset: offset, limit: limit)
+        return try await catalog { _ in try await account.libraryCollections(kind: kind, offset: offset, limit: limit) }
+    }
+
+    public func likedTracks(offset: Int = 0, limit: Int = 30) async throws -> LibraryPage<LibraryTrack> {
+        let account = try session.spotifyLibrary()
+        try SpotifyWebSession.validateLibraryPage(offset: offset, limit: limit)
+        return try await catalog { _ in try await account.likedTracks(offset: offset, limit: limit) }
+    }
+
+    public func isTrackLiked(_ trackURI: String) async throws -> Bool {
+        let account = try session.spotifyLibrary()
+        try SpotifyWebSession.validateTrackURI(trackURI)
+        return try await catalog { _ in try await account.isTrackLiked(trackURI) }
+    }
+
+    public func setTrackLiked(_ liked: Bool, trackURI: String) async throws {
+        let account = try session.spotifyLibrary()
+        try SpotifyWebSession.validateTrackURI(trackURI)
+        try await catalog { scope in try await account.setTrackLiked(liked, trackURI: trackURI, scope: scope) }
+    }
+
+    private func catalog<Value>(_ operation: @MainActor (Int) async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
+        guard !endedProviderSession else { throw CancellationError() }
         lastError = nil
+        session.page.openIfNeeded()
+        let scope = session.page.requestScope
         do {
-            session.page.openIfNeeded()
             try await session.page.waitUntilReady()
-            let value = try await operation()
-            try Task.checkCancellation()
+            try session.page.checkRequestScope(scope)
+            let value = try await operation(scope)
+            try session.page.checkRequestScope(scope)
             return value
         } catch {
+            try session.page.checkRequestScope(scope)
             record(error)
             throw error
         }
@@ -303,12 +369,15 @@ final class AstralCoreService: ObservableObject {
     }
 
     func stop() {
+        session.page.invalidateRequests()
+        playbackFailure = nil
         lastPlaybackError = nil
         endPlayback()
         queue = AstralPlaybackQueue()
     }
 
     private func changeTrack(_ operation: @MainActor () async throws -> Void) async throws {
+        guard !endedProviderSession else { throw CancellationError() }
         guard !isChangingTrack, !webTransportInProgress else { throw PlaybackFailure.busy }
         guard !showingAd else { throw PlaybackFailure.unavailable }
         try Task.checkCancellation()
@@ -319,6 +388,7 @@ final class AstralCoreService: ObservableObject {
         }
         lastError = nil
         lastPlaybackError = nil
+        playbackFailure = nil
         do {
             try await operation()
         } catch {
@@ -336,8 +406,9 @@ final class AstralCoreService: ObservableObject {
 
         let before = revision
         session.page.openIfNeeded()
+        let scope = session.page.requestScope
         try await session.page.waitUntilReady(while: { self.revision == before })
-        try Task.checkCancellation()
+        try session.page.checkRequestScope(scope)
         guard before == revision else { throw CancellationError() }
         guard !showingAd else { throw PlaybackFailure.unavailable }
         begin(target)
@@ -352,7 +423,7 @@ final class AstralCoreService: ObservableObject {
             // A Stop during a slow provider call must also release the change
             // in progress. Never replay a possibly accepted play command.
             let start = Task { @MainActor [session] in
-                try Task.checkCancellation()
+                try session.page.checkRequestScope(scope)
                 try await session.play(entry.song)
             }
             tasks.webStart = start
@@ -366,7 +437,10 @@ final class AstralCoreService: ObservableObject {
             monitorWebPlayback(token: token)
         } catch {
             guard token == revision else { throw CancellationError() }
-            endPlayback(discardPendingPlay: true)
+            let failure = CoreProviderFailure.from(error)
+            let uncertain = failure == nil || failure == .timedOut || failure == .providerRejected ||
+                failure == .playback(.loadingFailed)
+            endPlayback(discardPendingPlay: uncertain)
             throw error
         }
     }
@@ -481,6 +555,7 @@ final class AstralCoreService: ObservableObject {
         let token = revision
         lastError = nil
         lastPlaybackError = nil
+        playbackFailure = nil
         do {
             if webActive {
                 webTransportInProgress = true
@@ -825,29 +900,16 @@ final class AstralCoreService: ObservableObject {
     }
 
     private func record(_ error: Error, isPlayback: Bool = false) {
-        guard !(error is CancellationError), !Task.isCancelled else { return }
-        if let failure = error as? CatalogFailure, failure == .signedOut || failure == .expiredSession {
+        guard !Task.isCancelled, let failure = CoreProviderFailure.from(error) else { return }
+        if failure == .signInRequired {
             tasks.signInCheck?.cancel()
+            signInFailure = failure
             signInState = .needsSignIn
         }
-        // Only show known, credential-free messages in the UI.
-        let message: String?
-        switch error {
-        case let failure as CatalogFailure: message = failure.errorDescription
-        case let failure as PageChannel.Failure: message = failure.errorDescription
-        case let failure as PlaybackFailure: message = failure.errorDescription
-        case let failure as URLError where failure.code == .notConnectedToInternet:
-            message = "You are offline. Check your connection and try again."
-        case let failure as URLError where failure.code == .timedOut:
-            message = "The connection timed out. Try again."
-        case let failure as URLError where failure.code == .cancelled: message = nil
-        default: message = "Playback or the provider connection failed. Try again."
-        }
-        if let message {
-            lastError = message
-            if isPlayback {
-                lastPlaybackError = message
-            }
+        lastError = failure.errorDescription
+        if isPlayback {
+            playbackFailure = failure
+            lastPlaybackError = failure.errorDescription
         }
     }
 }

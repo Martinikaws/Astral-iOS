@@ -65,4 +65,36 @@ final class ServiceTests: XCTestCase {
             XCTAssertEqual($0 as? CatalogFailure, .malformed)
         }
     }
+
+    @MainActor
+    func testLibraryCapabilitiesAndUnsupportedProviderDoNotOpenWebKit() async {
+        let spotify = AstralCoreService(provider: .spotify)
+        let youtube = AstralCoreService(provider: .youtubeMusic)
+        XCTAssertTrue(spotify.libraryCapabilities.canRead)
+        XCTAssertTrue(spotify.libraryCapabilities.canWriteTrackLikes)
+        XCTAssertFalse(youtube.libraryCapabilities.canRead)
+        XCTAssertFalse(youtube.libraryCapabilities.canWriteTrackLikes)
+        do {
+            _ = try await youtube.likedTracks()
+            XCTFail("Expected unsupported provider")
+        } catch { XCTAssertEqual(CoreProviderFailure.from(error), .libraryUnavailable) }
+        do {
+            _ = try await spotify.libraryCollections(offset: -1)
+            XCTFail("Expected invalid offset")
+        } catch { XCTAssertEqual(CoreProviderFailure.from(error), .invalidRequest) }
+        XCTAssertEqual(spotify.signInState, .idle)
+        XCTAssertEqual(youtube.signInState, .idle)
+    }
+
+    @MainActor
+    func testAnEndedServiceCannotStartAnotherLibraryRead() async {
+        let service = AstralCoreService(provider: .spotify)
+        service.endProviderSession()
+        do {
+            _ = try await service.likedTracks()
+            XCTFail("The old account service must remain closed")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(service.signInState, .idle)
+        XCTAssertNil(service.signInFailure)
+    }
 }

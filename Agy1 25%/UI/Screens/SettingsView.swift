@@ -254,9 +254,7 @@ struct SettingsView: View {
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
                 .listRowSeparatorTint(tokens.hairline)
 
-            Text(session.core == nil
-                ? "Sample data mode (debug preview, no provider connected)"
-                : "Connected through the provider web player. Playback may pause in the background.")
+            Text(connectionStatusDescription)
                 .font(.subheadline)
                 .foregroundColor(tokens.secondaryText)
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
@@ -265,6 +263,17 @@ struct SettingsView: View {
             Text("About")
                 .foregroundColor(tokens.secondaryText)
         }
+    }
+
+    private var connectionStatusDescription: String {
+        if session.core != nil {
+            return "Connected through the provider web player. Playback may pause in the background."
+        }
+        #if DEBUG
+        return "Sample data mode (debug preview, no provider connected)"
+        #else
+        return "Not connected to a music provider."
+        #endif
     }
 
     private func settingsInfoRow(title: String, value: String) -> some View {

@@ -150,83 +150,107 @@ struct SearchView: View {
         }
     }
 
+    @ViewBuilder
     private var browseCategoriesSection: some View {
-        VStack(alignment: .leading, spacing: tokens.spacingMedium) {
-            Text("Browse All")
-                .font(.title3)
-                .astralTitleStyle(tokens: tokens)
-                .foregroundColor(tokens.primaryText)
-                .accessibilityAddTraits(.isHeader)
+        if catalog.browseCategories.isEmpty {
+            VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+                HStack(spacing: tokens.spacingSmall) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.headline)
+                        .foregroundColor(tokens.accent)
+                        .accessibilityHidden(true)
 
-            LazyVGrid(columns: categoryColumns, spacing: tokens.spacingSmall) {
-                ForEach(catalog.browseCategories, id: \.id) { category in
-                    Button {
-                        router.push(
-                            .category(
-                                id: category.id,
-                                title: category.title,
-                                accentHex: category.accentHex,
-                                artworkURL: nil
-                            )
-                        )
-                    } label: {
-                        ZStack(alignment: .bottomTrailing) {
-                            Image(systemName: category.systemImage)
-                                .font(.system(size: 32, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.28))
-                                .padding(12)
-                                .accessibilityHidden(true)
-
-                            Text(category.title)
-                                .font(.headline.weight(.bold))
-                                .foregroundColor(.white)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                                .multilineTextAlignment(.leading)
-                                .padding(tokens.spacingMedium)
-                                .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-                        }
-                        .background(
-                            RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(hex: category.accentHex),
-                                            reduceTransparency
-                                                ? Color(hex: category.accentHex)
-                                                : Color(hex: category.accentHex, alpha: 0.65)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous)
-                                .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Browse \(category.title)")
-                    .accessibilityHint("Opens \(category.title) category")
+                    Text("Search Your Music Service")
+                        .font(.headline)
+                        .astralTitleStyle(tokens: tokens)
+                        .foregroundColor(tokens.primaryText)
+                        .accessibilityAddTraits(.isHeader)
                 }
-            }
 
-            HStack(spacing: tokens.spacingSmall) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundColor(tokens.secondaryText)
-                    .accessibilityHidden(true)
-
-                Text(catalog.isMock
-                    ? "Sample data: preview mode without a signed-in provider."
-                    : "Genres run a song search on your connected music service.")
-                    .font(.caption)
+                Text("Type above to search for songs, albums, and playlists on your connected music service.")
+                    .font(.subheadline)
                     .foregroundColor(tokens.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, tokens.spacingSmall)
-            .accessibilityElement(children: .combine)
+            .padding(tokens.spacingMedium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .astralCardChrome(tokens: tokens)
+        } else {
+            VStack(alignment: .leading, spacing: tokens.spacingMedium) {
+                Text("Browse All")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+
+                LazyVGrid(columns: categoryColumns, spacing: tokens.spacingSmall) {
+                    ForEach(catalog.browseCategories, id: \.id) { category in
+                        Button {
+                            router.push(
+                                .category(
+                                    id: category.id,
+                                    title: category.title,
+                                    accentHex: category.accentHex,
+                                    artworkURL: nil
+                                )
+                            )
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                Image(systemName: category.systemImage)
+                                    .font(.system(size: 32, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.28))
+                                    .padding(12)
+                                    .accessibilityHidden(true)
+
+                                Text(category.title)
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(tokens.spacingMedium)
+                                    .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(hex: category.accentHex),
+                                                reduceTransparency
+                                                    ? Color(hex: category.accentHex)
+                                                    : Color(hex: category.accentHex, alpha: 0.65)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous)
+                                    .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Browse \(category.title)")
+                        .accessibilityHint("Opens \(category.title) category")
+                    }
+                }
+
+                HStack(spacing: tokens.spacingSmall) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText)
+                        .accessibilityHidden(true)
+
+                    Text("Sample data: preview mode without a signed-in provider.")
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, tokens.spacingSmall)
+                .accessibilityElement(children: .combine)
+            }
         }
     }
 

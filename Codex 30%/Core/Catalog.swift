@@ -4,20 +4,121 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 import Foundation
 
-struct CatalogSong: Equatable, Sendable {
-    let uri: String
-    let title: String
-    let artists: [String]
-    let milliseconds: Int64
-    let playable: Bool
+public struct CatalogSong: Equatable, Sendable {
+    public let uri: String
+    public let title: String
+    public let artists: [String]
+    public let milliseconds: Int64
+    public let playable: Bool
+
+    public init(uri: String, title: String, artists: [String], milliseconds: Int64, playable: Bool) {
+        self.uri = uri
+        self.title = title
+        self.artists = artists
+        self.milliseconds = milliseconds
+        self.playable = playable
+    }
 }
 
-struct CatalogCollection: Equatable, Sendable {
-    enum Kind: String, Sendable { case album, playlist }
+public struct CatalogCollection: Equatable, Sendable {
+    public enum Kind: String, Sendable { case album, playlist }
 
-    let kind: Kind
-    let uri: String
-    let title: String
+    public let kind: Kind
+    public let uri: String
+    public let title: String
+
+    public init(kind: Kind, uri: String, title: String) {
+        self.kind = kind
+        self.uri = uri
+        self.title = title
+    }
+}
+
+public struct LibraryCapabilities: Equatable, Sendable {
+    public let canRead: Bool
+    public let canWriteTrackLikes: Bool
+}
+
+public struct LibraryPage<Item: Equatable & Sendable>: Equatable, Sendable {
+    public let items: [Item]
+    public let totalCount: Int?
+    public let nextOffset: Int?
+}
+
+public struct LibraryCollection: Equatable, Sendable {
+    public let collection: CatalogCollection
+    public let artworkURL: URL?
+}
+
+public struct LibraryTrack: Equatable, Sendable {
+    public let song: CatalogSong
+    public let artworkURL: URL?
+}
+
+public enum CoreProviderFailure: LocalizedError, Equatable, Sendable {
+    case signInRequired, offline, pageLoadFailed, pageLoadTimedOut, bridgeUnavailable
+    case pageChanged, timedOut, permissionDenied, rateLimited, invalidRequest, invalidResponse
+    case providerRejected, libraryUnavailable, libraryBusy, libraryChangeUnconfirmed
+    case playback(PlaybackFailure), http(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .signInRequired: return CatalogFailure.signedOut.errorDescription
+        case .offline: return "You are offline. Check your connection and try again."
+        case .pageLoadFailed: return "The provider page could not load. Try opening it again."
+        case .pageLoadTimedOut: return "The provider page took too long to load. Try opening it again."
+        case .bridgeUnavailable: return "Astral could not connect to the provider’s web player. Reopen the provider page and try again."
+        case .pageChanged: return "The provider page changed. Try again."
+        case .timedOut: return "The music provider took too long to respond. Try again."
+        case .permissionDenied: return CatalogFailure.forbidden.errorDescription
+        case .rateLimited: return CatalogFailure.http(429).errorDescription
+        case .invalidRequest: return "Choose an item or page supported by the current provider."
+        case .invalidResponse: return "The provider returned an unreadable response. Try again."
+        case .providerRejected: return "The music provider could not complete this action. Try again."
+        case .libraryUnavailable: return "The provider’s library is unavailable in this session."
+        case .libraryBusy: return "A change to this track is already in progress."
+        case .libraryChangeUnconfirmed: return "Spotify did not confirm the change. Refresh the track’s saved status before trying again."
+        case .playback(let failure): return failure.errorDescription
+        case .http(let status): return CatalogFailure.http(status).errorDescription
+        }
+    }
+
+    /// Returns nil for cancelled work. Provider messages may contain private data.
+    public static func from(_ error: Error) -> CoreProviderFailure? {
+        switch error {
+        case is CancellationError: return nil
+        case let failure as CoreProviderFailure: return failure
+        case let failure as CatalogFailure:
+            switch failure {
+            case .signedOut, .expiredSession: return .signInRequired
+            case .forbidden: return .permissionDenied
+            case .malformed: return .invalidResponse
+            case .provider: return .providerRejected
+            case .http(429): return .rateLimited
+            case .http(let status): return .http(status)
+            }
+        case let failure as PageChannel.Failure:
+            switch failure {
+            case .unavailable: return .bridgeUnavailable
+            case .reloaded: return .pageChanged
+            case .rejected: return .providerRejected
+            case .timeout: return .timedOut
+            case .navigationFailed: return .pageLoadFailed
+            case .navigationTimedOut: return .pageLoadTimedOut
+            case .offline: return .offline
+            case .bridgeUnavailable: return .bridgeUnavailable
+            }
+        case let failure as PlaybackFailure: return .playback(failure)
+        case let failure as URLError:
+            switch failure.code {
+            case .cancelled: return nil
+            case .notConnectedToInternet: return .offline
+            case .timedOut: return .timedOut
+            default: return .providerRejected
+            }
+        default: return .providerRejected
+        }
+    }
 }
 
 enum CatalogFailure: LocalizedError, Equatable {
@@ -119,14 +220,16 @@ enum CatalogRead {
         return failure
     }
 
-    static func checked(_ root: Object) throws -> Object {
+    static func checked(_ root: Object) throws -> Object { try checked(root, allowPartial: true) }
+
+    static func checked(_ root: Object, allowPartial: Bool) throws -> Object {
         let failure = providerFailure(root)
         if failure == .expiredSession { throw failure }
         if let error = root["error"], !(error is NSNull) { throw failure }
         if let errors = root["errors"], !(errors is NSNull), (errors as? [Any])?.isEmpty != true {
             // Like Android's Gql.checkErrors, preserve a partial read. Each
             // operation still requires its own data path before returning songs.
-            guard let data = root["data"] as? Object,
+            guard allowPartial, let data = root["data"] as? Object,
                   data.values.contains(where: { !($0 is NSNull) }) else { throw failure }
         }
         return root
@@ -166,13 +269,9 @@ enum CatalogRead {
     static func spotifyCollections(_ answer: Object, kind: CatalogCollection.Kind) throws -> [CatalogCollection] {
         let path = kind == .album ? "data.searchV2.albumsV2.items" : "data.searchV2.playlists.items"
         let rows = try spotifyItems(answer, at: path)
-        let prefix = "spotify:" + kind.rawValue + ":"
         return rows.compactMap { row in
-            guard let item = row["data"] as? Object,
-                  let uri = item["uri"] as? String, uri.hasPrefix(prefix),
-                  SpotifySession.validID(String(uri.dropFirst(prefix.count))),
-                  let title = item["name"] as? String else { return nil }
-            return CatalogCollection(kind: kind, uri: uri, title: title)
+            guard let collection = spotifyCollection(row), collection.kind == kind else { return nil }
+            return collection
         }
     }
 
@@ -182,10 +281,10 @@ enum CatalogRead {
         return rows.compactMap { spotifySong($0.path(playlist ? "itemV2.data" : "track")) }
     }
 
-    private static func spotifySong(_ object: Any?) -> CatalogSong? {
+    private static func spotifySong(_ object: Any?, fallbackURI: String? = nil) -> CatalogSong? {
         let prefix = "spotify:track:"
         guard let track = object as? Object,
-              let uri = track["uri"] as? String, uri.hasPrefix(prefix),
+              let uri = (track["uri"] as? String) ?? fallbackURI, uri.hasPrefix(prefix),
               SpotifySession.validID(String(uri.dropFirst(prefix.count))),
               let title = track["name"] as? String else { return nil }
         func names(_ key: String) -> [String] {
@@ -198,6 +297,79 @@ enum CatalogRead {
         return CatalogSong(uri: uri, title: title,
             artists: artists.isEmpty ? names("firstArtist") + names("otherArtists") : artists,
             milliseconds: max(0, totalMs), playable: track.path("playability.playable") as? Bool ?? true)
+    }
+
+    // Android SpotifyLibrary.kt:92-102 and Media.kt:92-94.
+    static func spotifyLibraryVariables(kind: CatalogCollection.Kind?, offset: Int, limit: Int) -> Object {
+        let filters = kind.map { [$0 == .album ? "Albums" : "Playlists"] } ?? []
+        return [
+            "filters": filters, "order": NSNull(), "textFilter": "",
+            "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "CLIPS", "EVENTS"],
+            "limit": limit, "offset": offset, "flatten": false, "expandedFolders": [String](),
+            "folderUri": NSNull(), "includeFoldersWhenFlattening": true
+        ]
+    }
+
+    // Android SpotifyLibrary.kt:115-148 and Mappers.kt:203-229.
+    static func spotifyLibraryCollections(_ answer: Object, kind: CatalogCollection.Kind?,
+                                          offset: Int, limit: Int) throws -> LibraryPage<LibraryCollection> {
+        try spotifyLibraryPage(answer, path: "data.me.libraryV3", offset: offset, limit: limit) { row in
+            guard let wrapper = row["item"] as? Object,
+                  let collection = spotifyCollection(wrapper),
+                  kind == nil || kind == collection.kind else { return nil }
+            let entity = wrapper["data"] as? Object ?? wrapper
+            let albumSources = entity.path("coverArt.sources") as? [Object] ?? []
+            let playlistImages = entity.path("images.items") as? [Object] ?? []
+            let sources = albumSources + playlistImages.flatMap { $0["sources"] as? [Object] ?? [] }
+            return LibraryCollection(collection: collection, artworkURL: spotifyArtwork(sources))
+        }
+    }
+
+    static func spotifyLikedTracks(_ answer: Object, offset: Int, limit: Int) throws -> LibraryPage<LibraryTrack> {
+        try spotifyLibraryPage(answer, path: "data.me.library.tracks", offset: offset, limit: limit) { row in
+            let track = row.path("track.data")
+            guard let song = spotifySong(track, fallbackURI: row.path("track._uri") as? String) else { return nil }
+            let sources = (track as? Object)?.path("albumOfTrack.coverArt.sources") as? [Object] ?? []
+            return LibraryTrack(song: song, artworkURL: spotifyArtwork(sources))
+        }
+    }
+
+    private static func spotifyCollection(_ wrapper: Object) -> CatalogCollection? {
+        let item = wrapper["data"] as? Object ?? wrapper
+        guard let rawURI = item["uri"] as? String ?? wrapper["_uri"] as? String ?? wrapper["uri"] as? String,
+              let title = item["name"] as? String else { return nil }
+        var parts = rawURI.split(separator: ":", omittingEmptySubsequences: false)
+        // Android Media.kt:3-10 normalizes legacy playlist URIs before routing.
+        if parts.count == 5, parts[0] == "spotify", parts[1] == "user", !parts[2].isEmpty, parts[3] == "playlist" {
+            parts.removeSubrange(1...2)
+        }
+        guard parts.count == 3, parts[0] == "spotify",
+              let kind = CatalogCollection.Kind(rawValue: String(parts[1])),
+              SpotifySession.validID(String(parts[2])) else { return nil }
+        return CatalogCollection(kind: kind, uri: parts.joined(separator: ":"), title: title)
+    }
+
+    private static func spotifyArtwork(_ sources: [Object]) -> URL? {
+        sources.sorted { ($0["width"] as? Int ?? 0) > ($1["width"] as? Int ?? 0) }
+            .lazy.compactMap { source -> URL? in
+                guard let raw = source["url"] as? String, let url = URL(string: raw),
+                      url.scheme == "https" else { return nil }
+                return url
+            }.first
+    }
+
+    private static func spotifyLibraryPage<Item: Equatable & Sendable>(
+        _ answer: Object, path: String, offset: Int, limit: Int, map: (Object) -> Item?
+    ) throws -> LibraryPage<Item> {
+        guard let page = answer.path(path) as? Object, let rows = page["items"] as? [Any] else {
+            throw CatalogFailure.malformed
+        }
+        let items = rows.compactMap { ($0 as? Object).flatMap(map) }
+        let total = page["totalCount"] as? Int
+        let (next, overflow) = offset.addingReportingOverflow(rows.count)
+        let hasMore = !overflow && next <= Int(Int32.max) && !rows.isEmpty &&
+            (total.map { next < $0 } ?? (rows.count >= limit))
+        return LibraryPage(items: items, totalCount: total, nextOffset: hasMore ? next : nil)
     }
 
     // WEB_REMIX request adapted from Astral InnerTube.kt and InnerTune (GPL-3.0,

@@ -76,17 +76,17 @@ struct AstralPlaybackQueue: Equatable, Sendable {
     }
 }
 
-enum PlaybackFailure: LocalizedError, Equatable {
+public enum PlaybackFailure: LocalizedError, Equatable, Sendable {
     case invalidIndex, unavailable, wrongProvider, busy, ended, loadingFailed, playerUnavailable
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .invalidIndex: return "Choose an available position in the queue."
         case .unavailable: return "This track is unavailable."
         case .wrongProvider: return "Choose a track from the current provider."
         case .busy: return "A playback change is already in progress."
         case .ended: return "There are no more playable tracks in this queue."
-        case .loadingFailed: return "The audio could not be loaded."
+        case .loadingFailed: return "The audio could not be loaded. Try playing the track again."
         case .playerUnavailable: return "The provider player is unavailable. Open its page and try again."
         }
     }

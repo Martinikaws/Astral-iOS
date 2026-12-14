@@ -75,10 +75,11 @@ struct TabletShellView<Destination: View>: View {
                 && (hasBasicOrStarryTrack || metrics.usesImmersiveOneRowFallback)) ? 56 : 0
             return aboveSafeArea + axExtra
         case .squared:
-            if hasSquaredTrack {
-                return dynamicTypeSize.isAccessibilitySize ? 236 : 151
-            }
-            return dynamicTypeSize.isAccessibilitySize ? 112 : 81
+            return metrics.squaredBottomContentClearanceAboveSafeArea(
+                hasPlayer: hasSquaredTrack,
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                isKeyboardVisible: keyboardObserver.isKeyboardVisible
+            )
         }
     }
 
@@ -110,7 +111,7 @@ struct TabletShellView<Destination: View>: View {
     }
 
     private var squaredScrollHandler: (@MainActor (CGFloat, Bool) -> Void)? {
-        guard lookStore.activeLook == .squared else { return nil }
+        guard lookStore.activeLook == .squared, !metrics.usesSquaredTabletDock else { return nil }
         return { deltaY, isAtTop in
             squaredFoldState.handleVerticalScrollDelta(deltaY, isAtTop: isAtTop)
         }
@@ -148,7 +149,7 @@ struct TabletShellView<Destination: View>: View {
 
                     TabletSquaredDockView(
                         selectedTab: router.selectedTab,
-                        isFolded: squaredFoldState.isFolded,
+                        isFolded: !metrics.usesSquaredTabletDock && squaredFoldState.isFolded,
                         isKeyboardVisible: keyboardObserver.isKeyboardVisible,
                         onSelectTab: { tab in handleDockTabSelect(tab) },
                         onExpandFold: { squaredFoldState.expand() },
@@ -202,6 +203,11 @@ struct TabletShellView<Destination: View>: View {
         }
         .onChange(of: router.libraryPath.count) { _ in
             squaredFoldState.expand()
+        }
+        .onChange(of: metrics.usesSquaredTabletDock) { usesLargeDock in
+            if usesLargeDock {
+                squaredFoldState.expand()
+            }
         }
     }
 

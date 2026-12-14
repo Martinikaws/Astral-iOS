@@ -135,6 +135,7 @@ final class SessionStore: ObservableObject {
     }
 
     func signInOffline() {
+        #if DEBUG
         guard !isSigningOut else { return }
         discardCore()
         selectedProvider = .none
@@ -146,6 +147,7 @@ final class SessionStore: ObservableObject {
             planLabel: "Offline sample data"
         )
         authStage = .signedIn
+        #endif
     }
 
     func signOut() {

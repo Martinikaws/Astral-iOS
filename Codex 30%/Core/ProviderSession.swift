@@ -29,6 +29,18 @@ enum ProviderSession: Sendable {
         }
     }
 
+    var libraryCapabilities: LibraryCapabilities {
+        switch self {
+        case .spotify: return LibraryCapabilities(canRead: true, canWriteTrackLikes: true)
+        case .youtubeMusic: return LibraryCapabilities(canRead: false, canWriteTrackLikes: false)
+        }
+    }
+
+    func spotifyLibrary() throws -> SpotifyWebSession {
+        guard case .spotify(let account) = self else { throw CoreProviderFailure.libraryUnavailable }
+        return account
+    }
+
     func validate(_ entry: AstralPlaybackQueue.Entry) throws {
         if let url = entry.authorizedURL {
             let host: String?
@@ -54,8 +66,9 @@ enum ProviderSession: Sendable {
     }
 
     func play(_ song: CatalogSong) async throws {
+        let scope = page.requestScope
         try await page.waitForMediaPause()
-        try Task.checkCancellation()
+        try page.checkRequestScope(scope)
         switch self {
         case .spotify(let session):
             try await session.play(song)

@@ -41,10 +41,13 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let script: String
     private var navigation: WKNavigation?
     private var acceptingMessages = false
+    private var closed = false
     private let timeoutHolder = ReadyTimeoutHolder()
     private var isPausingMedia = false
     private var loadID = 0
+    private(set) var requestScope = 0
     private var renewal: (from: Int, toLoad: Int)?
+    var isRenewing: Bool { renewal != nil }
     private(set) var phase: Phase = .idle {
         didSet { phaseChanged?(phase) }
     }
@@ -64,6 +67,10 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if site == .spotify { config.defaultWebpagePreferences.preferredContentMode = .desktop }
         view = WKWebView(frame: .zero, configuration: config)
         super.init()
+        channel.bridgeUnavailable = { [weak self] in
+            guard let self, self.phase == .loading else { return }
+            self.invalidate(.failed(.bridgeUnavailable))
+        }
         view.configuration.userContentController.add(Receiver(owner: self), name: Self.handler)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -87,10 +94,12 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(_ url: URL) {
+        closed = false
         loadID += 1
+        invalidateRequests()
         view.customUserAgent = site == .spotify && trusts(url) ? Self.desktopUserAgent : nil
         guard let started = view.load(URLRequest(url: url)) else {
-            invalidate(.failed(.unavailable))
+            invalidate(.failed(.navigationFailed))
             return
         }
         begin(started, isExplicitLoad: true)
@@ -104,13 +113,28 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 throw CatalogFailure.signedOut
             }
             loadID += 1
-            begin(started, isExplicitLoad: true)
             renewal = (oldGeneration, loadID)
+            begin(started, isExplicitLoad: true, isRenewal: true)
         }
         guard let renewal, renewal.from == oldGeneration, renewal.toLoad == loadID else {
             throw PageChannel.Failure.reloaded
         }
         try await waitUntilReady()
+    }
+
+    func invalidateRequests() { requestScope &+= 1 }
+
+    func checkRequestScope(_ scope: Int) throws {
+        try Task.checkCancellation()
+        guard requestScope == scope else { throw CancellationError() }
+    }
+
+    func close() {
+        closed = true
+        loadID += 1
+        invalidateRequests()
+        invalidate(.idle)
+        view.stopLoading()
     }
 
     func waitUntilReady(while isCurrent: @MainActor () -> Bool = { true }) async throws {
@@ -128,13 +152,13 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
-        if case .failed(let reason) = phase { throw reason }
         throw PageChannel.Failure.reloaded
     }
 
     func stopMedia(discardPendingPlay: Bool = false) {
         if phase == .loading {
             loadID += 1
+            invalidateRequests()
             view.stopLoading()
             invalidate(.idle)
         } else if discardPendingPlay {
@@ -157,15 +181,23 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func request(_ method: String, args: [String: Any] = [:]) async throws -> Any {
-        try await channel.request(method, args: args) { script, fail in
-            self.view.evaluateJavaScript(script) { result, error in
-                if error != nil { fail(PageChannel.Failure.rejected) }
-                else if result as? Bool != true { fail(PageChannel.Failure.reloaded) }
+        let scope = requestScope
+        do {
+            let value = try await channel.request(method, args: args) { script, fail in
+                self.view.evaluateJavaScript(script) { result, error in
+                    if error != nil { fail(PageChannel.Failure.rejected) }
+                    else if result as? Bool != true { fail(PageChannel.Failure.reloaded) }
+                }
             }
+            try checkRequestScope(scope)
+            return value
+        } catch {
+            try checkRequestScope(scope)
+            throw error
         }
     }
 
-    private func begin(_ started: WKNavigation, isExplicitLoad: Bool = false) {
+    private func begin(_ started: WKNavigation, isExplicitLoad: Bool = false, isRenewal: Bool = false) {
         guard started !== navigation else { return }
         // HTTP or client-side redirects while a load is already in flight should not
         // abort waitUntilReady() with `.reloaded`; only external loads or navigations
@@ -173,25 +205,28 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let isRedirectDuringLoad = !isExplicitLoad && phase == .loading
         if !isExplicitLoad && !isRedirectDuringLoad {
             loadID += 1
+            invalidateRequests()
         }
-        invalidate(.loading, preserveRenewal: isRedirectDuringLoad)
+        invalidate(.loading, preserveRenewal: isRedirectDuringLoad || isRenewal)
         navigation = started
         let generation = channel.generation
         timeoutHolder.task = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             guard let self, self.channel.generation == generation, self.phase == .loading else { return }
-            self.invalidate(.failed(.timeout))
+            let failure: PageChannel.Failure = self.acceptingMessages ? .bridgeUnavailable : .navigationTimedOut
+            self.invalidate(.failed(failure))
         }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if let navigation { begin(navigation) }
+        if !closed, let navigation { begin(navigation) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let navigation, navigation === self.navigation else { return }
         guard trusts(webView.url) else {
-            // Interactive account pages may take as long as the user needs.
+            // The desktop identity is used for the player, and cleared before account-page actions.
+            if site == .spotify { webView.customUserAgent = nil }
             timeoutHolder.cancel()
             phase = .interactive
             return
@@ -201,6 +236,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if site == .spotify, webView.customUserAgent != Self.desktopUserAgent, let url = webView.url {
             webView.customUserAgent = Self.desktopUserAgent
             if let again = webView.load(URLRequest(url: url)) { begin(again) }
+            else { invalidate(.failed(.navigationFailed)) }
             return
         }
         let generation = channel.generation
@@ -216,17 +252,28 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         })()
         """) { [weak self] result, error in
             guard let self, self.channel.generation == generation else { return }
-            if error != nil || result as? Bool != true { self.invalidate(.failed(.rejected)) }
+            if error != nil || result as? Bool != true { self.invalidate(.failed(.bridgeUnavailable)) }
         }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if let navigation, navigation === self.navigation { invalidate(.failed(.unavailable)) }
+        navigationFailed(navigation, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
-        if let navigation, navigation === self.navigation { invalidate(.failed(.unavailable)) }
+        navigationFailed(navigation, error: error)
+    }
+
+    private func navigationFailed(_ navigation: WKNavigation?, error: Error) {
+        guard let navigation, navigation === self.navigation else { return }
+        let failure: PageChannel.Failure
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet?: failure = .offline
+        case .timedOut?: failure = .navigationTimedOut
+        default: failure = .navigationFailed
+        }
+        invalidate(.failed(failure))
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
@@ -236,12 +283,14 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
            navigationAction.request.url?.scheme?.lowercased() == "https",
            let started = webView.load(navigationAction.request) {
             loadID += 1
+            invalidateRequests()
             begin(started, isExplicitLoad: true)
         }
         return nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !closed else { return }
         loadID += 1
         invalidate(.failed(.reloaded))
     }

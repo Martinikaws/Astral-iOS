@@ -9,7 +9,7 @@ struct SpotifySession {
         let appVersion: String
     }
 
-    // Snapshot from gql-ops.json in the Android reference. Accept the active hash
+    // Android api-spotify/src/main/resources/spotify/gql-ops.json:648. Accept the active hash
     // from the caller when it has a newer operation map.
     static let bundledSearchHash = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
 

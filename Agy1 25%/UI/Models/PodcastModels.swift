@@ -228,12 +228,20 @@ enum MockPodcastCatalog {
     ]
 
     static func episode(forTrackID id: String) -> PodcastEpisodeDetails? {
-        episodes.first { $0.id == id || $0.track.id == id }
+        #if DEBUG
+        return episodes.first { $0.id == id || $0.track.id == id }
+        #else
+        return nil
+        #endif
     }
 
     static func episodes(forShowID id: String) -> [TrackItem] {
+        #if DEBUG
         let matched = episodes.filter { $0.showID == id }.map { $0.track }
         return matched.isEmpty ? episodes.map { $0.track } : matched
+        #else
+        return []
+        #endif
     }
 
     static func formatElapsedTime(_ seconds: Double) -> String {

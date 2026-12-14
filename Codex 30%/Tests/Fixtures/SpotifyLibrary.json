@@ -1,0 +1,52 @@
+{
+  "collections": {
+    "data": {
+      "me": {
+        "libraryV3": {
+          "__typename": "LibraryPage",
+          "totalCount": 6,
+          "items": [
+            {"item": {"data": {"__typename": "PseudoPlaylist", "uri": "spotify:collection:tracks", "name": "Liked Songs"}}},
+            {"item": {"_uri": "spotify:album:0123456789012345678901", "data": {
+              "__typename": "Album", "name": "Saved album",
+              "coverArt": {"sources": [
+                {"url": "https://i.scdn.co/image/small", "width": 64},
+                {"url": "https://i.scdn.co/image/album", "width": 300}
+              ]}
+            }}},
+            {"item": {"data": {"__typename": "Playlist", "uri": "spotify:user:fixture:playlist:0123456789012345678902",
+              "name": "Saved playlist", "images": {"items": [{"sources": [{"url": "https://i.scdn.co/image/playlist"}]}]}
+            }}},
+            null
+          ]
+        }
+      }
+    }
+  },
+  "emptyCollections": {"data": {"me": {"libraryV3": {"items": [], "totalCount": 0}}}},
+  "likedTracks": {
+    "data": {
+      "me": {
+        "library": {
+          "tracks": {
+            "totalCount": 3,
+            "items": [
+              {"track": {"data": {"__typename": "Track", "uri": "spotify:local:artist:album:track:180", "name": "Local"}}},
+              {"track": {"_uri": "spotify:track:0123456789012345678903", "data": {
+                "__typename": "Track", "name": "Saved song",
+                "trackDuration": {"totalMilliseconds": 182000},
+                "firstArtist": {"items": [{"profile": {"name": "First"}}]},
+                "otherArtists": {"items": [{"profile": {"name": "Second"}}]},
+                "playability": {"playable": false},
+                "albumOfTrack": {"coverArt": {"sources": [{"url": "https://i.scdn.co/image/track", "width": 300}]}}
+              }}}
+            ]
+          }
+        }
+      }
+    }
+  },
+  "emptyLikedTracks": {"data": {"me": {"library": {"tracks": {"items": [], "totalCount": 0}}}}},
+  "expired": {"data": {"me": null}, "errors": [{"extensions": {"code": "UNAUTHENTICATED", "http": {"status": 401}}}]},
+  "failedMutation": {"type": "result", "id": 1, "ok": false, "status": 403}
+}

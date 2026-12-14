@@ -1146,7 +1146,10 @@ struct TabletStarryNowPlayingView: View {
                     let coverSide = max(120, min(paneWidth, contentHeight))
                     starryCoverArtwork(track: track, side: coverSide)
                 } else {
-                    starryPanelContainer(panel: activePanel)
+                    starryPanelContainer(
+                        panel: activePanel,
+                        sharedBackdrop: activePanel == .lyrics
+                    )
                 }
             }
             .frame(width: paneWidth, height: contentHeight, alignment: .center)
@@ -1188,7 +1191,10 @@ struct TabletStarryNowPlayingView: View {
                 showVolume: showVolume
             )
 
-            starryPanelContainer(panel: activePanel)
+            starryPanelContainer(
+                panel: activePanel,
+                sharedBackdrop: activePanel == .lyrics
+            )
                 .frame(width: rightWidth, height: contentHeight)
         }
         .padding(.horizontal, 30)
@@ -1649,16 +1655,22 @@ struct TabletStarryNowPlayingView: View {
         )
     }
 
+    /// Android v1.1.13 `ImmersivePlayer.kt:931,983` & `ImmersiveLyricsPanel.kt:195-196,329`:
+    /// in the wide two- and three-pane Starry layouts, lyrics share the player's backdrop directly
+    /// with no separate rounded panel fill or border.
+    @ViewBuilder
     private func starryPanelContainer(
         panel: StarryPanel,
+        sharedBackdrop: Bool = false,
         onDismiss: (@MainActor () -> Void)? = nil
     ) -> some View {
-        Group {
+        let content = Group {
             switch panel {
             case .lyrics:
                 TabletLyricsView(
                     controller: lyricsController,
                     style: .starryPanel,
+                    sharedBackdrop: sharedBackdrop,
                     onDismiss: onDismiss
                 )
             case .queue:
@@ -1670,15 +1682,21 @@ struct TabletStarryNowPlayingView: View {
                 EmptyView()
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency).opacity(reduceTransparency ? 1 : 0.52))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(tokens.hairline, lineWidth: 1)
-        )
+
+        if panel == .lyrics && sharedBackdrop {
+            content
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency).opacity(reduceTransparency ? 1 : 0.52))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(tokens.hairline, lineWidth: 1)
+                )
+        }
     }
 
     private var emptyPlaybackView: some View {
