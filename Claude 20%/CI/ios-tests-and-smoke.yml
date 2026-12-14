@@ -40,7 +40,7 @@ jobs:
           SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralCoreChecks" | head -n 1 | xargs)
           echo "scheme: $SCHEME"
           set -o pipefail
-          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" 2>&1 | tee "$OUT/tests-codex.log" | tail -n 40
+          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-codex.log" | tail -n 40
 
       - name: Unit tests, Agy2 modules (SwiftPM, iOS Simulator)
         id: t_agy2
@@ -51,7 +51,7 @@ jobs:
           SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralAgy2Checks" | head -n 1 | xargs)
           echo "scheme: $SCHEME"
           set -o pipefail
-          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" 2>&1 | tee "$OUT/tests-agy2.log" | tail -n 40
+          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-agy2.log" | tail -n 40
 
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen

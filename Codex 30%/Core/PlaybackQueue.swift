@@ -35,6 +35,11 @@ struct AstralPlaybackQueue: Equatable, Sendable {
         return entries.indices.dropFirst(index + 1).first { entries[$0].song.playable }
     }
 
+    var hasPreviousPlayable: Bool {
+        guard let index else { return false }
+        return entries.indices.prefix(index).contains { entries[$0].song.playable }
+    }
+
     /// The Android app restarts after three seconds or at the first playable entry.
     func previousIndex(elapsed: TimeInterval) -> Int? {
         guard let index else { return nil }
