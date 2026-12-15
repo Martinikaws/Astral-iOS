@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import XCTest
+
+/// Walks the installed app and saves screenshots plus the accessibility tree of each screen to SHOT_DIR
+/// (passed as TEST_RUNNER_SHOT_DIR). Never fails on a missing element: the point is to see the screens.
+/// No real account is used: the sign-in sheet is only opened, and the sample-data mode is entered with the
+/// debug launch argument -astralPreview.
+final class TourTests: XCTestCase {
+    private let bundleID = "com.example.astral"
+    private var shotDir: String { ProcessInfo.processInfo.environment["SHOT_DIR"] ?? NSTemporaryDirectory() }
+    private var step = 0
+
+    override func setUp() {
+        continueAfterFailure = true
+        try? FileManager.default.createDirectory(atPath: shotDir, withIntermediateDirectories: true)
+    }
+
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        step += 1
+        let tag = String(format: "%02d-%@", step, name)
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        try? png.write(to: URL(fileURLWithPath: shotDir + "/" + tag + ".png"))
+        try? app.debugDescription.write(toFile: shotDir + "/" + tag + ".txt", atomically: true, encoding: .utf8)
+    }
+
+    @discardableResult
+    private func tap(_ app: XCUIApplication, _ label: String, wait: TimeInterval = 3) -> Bool {
+        let predicate = NSPredicate(format: "label CONTAINS[c] %@", label)
+        let candidates = [app.buttons.matching(predicate).firstMatch,
+                          app.staticTexts.matching(predicate).firstMatch,
+                          app.otherElements.matching(predicate).firstMatch]
+        for element in candidates where element.waitForExistence(timeout: wait) {
+            element.tap()
+            return true
+        }
+        return false
+    }
+
+    private func pause(_ seconds: UInt32 = 2) { sleep(seconds) }
+
+    func testSignInScreens() {
+        let app = XCUIApplication(bundleIdentifier: bundleID)
+        app.launch()
+        pause(4)
+        shot(app, "welcome")
+        if tap(app, "Spotify") {
+            pause(10)
+            shot(app, "spotify-sign-in-sheet")
+            tap(app, "Cancel")
+            pause(2)
+        }
+        app.terminate()
+    }
+
+    func testSampleDataTour() {
+        let app = XCUIApplication(bundleIdentifier: bundleID)
+        app.launchArguments = ["-astralPreview"]
+        app.launch()
+        pause(5)
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            pause(3)
+            let tag = orientation == .portrait ? "portrait" : "landscape"
+            shot(app, "\(tag)-home")
+            if tap(app, "Search") { pause(2); shot(app, "\(tag)-search") }
+            if tap(app, "Library") { pause(2); shot(app, "\(tag)-library") }
+            if tap(app, "Home") { pause(2) }
+            if tap(app, "Starlight Drift") {
+                pause(3)
+                shot(app, "\(tag)-after-tap-track")
+                if tap(app, "Now Playing", wait: 2) || tap(app, "Expand", wait: 2) {
+                    pause(3)
+                    shot(app, "\(tag)-player")
+                    if tap(app, "Lyrics", wait: 2) { pause(2); shot(app, "\(tag)-player-lyrics") }
+                    if tap(app, "Queue", wait: 2) { pause(2); shot(app, "\(tag)-player-queue") }
+                    if tap(app, "Close", wait: 2) || tap(app, "Dismiss", wait: 2) { pause(2) }
+                }
+            }
+            if tap(app, "Settings", wait: 2) { pause(2); shot(app, "\(tag)-settings") }
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.terminate()
+    }
+}

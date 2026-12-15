@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# UI tour of the already-installed app (CI only). The test bundle has no host app: it drives
+# com.example.astral by bundle identifier, so the app is built and installed by the workflow first.
+# Unverified in CI until the first run (XcodeGen bundle.ui-testing without a target application).
+name: AstralUI
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  AstralUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.astral.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  AstralUI:
+    build:
+      targets:
+        AstralUITests: [test]
+    test:
+      targets:
+        - AstralUITests

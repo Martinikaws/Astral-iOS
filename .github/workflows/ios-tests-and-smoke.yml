@@ -113,6 +113,30 @@ jobs:
           sleep 10
           xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad-shell.png"
 
+      - name: UI tour on an iPad simulator (screenshots, video, accessibility trees)
+        id: tour
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          IPAD=$(xcrun simctl list devices available | grep -E "iPad" | head -n 1 | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          xcrun simctl boot "$IPAD" || true
+          xcrun simctl bootstatus "$IPAD" -b
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          xcrun simctl install "$IPAD" "$APP"
+          mkdir -p "$OUT/ui-tour"
+          xcrun simctl io "$IPAD" recordVideo --codec=h264 --force "$OUT/ui-tour/tour.mp4" &
+          REC=$!
+          cd "Claude 20%/UITests"
+          xcodegen generate --spec project.yml
+          set +e
+          TEST_RUNNER_SHOT_DIR="$OUT/ui-tour" xcodebuild test -project AstralUI.xcodeproj -scheme AstralUI \
+            -destination "id=$IPAD" -resultBundlePath "$OUT/ui-tour/result.xcresult" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/ui-tour/xcodebuild.log" | tail -n 40
+          STATUS=${PIPESTATUS[0]}
+          kill -INT $REC 2>/dev/null; sleep 3
+          ls "$OUT/ui-tour" | tee "$OUT/ui-tour/files.txt"
+          exit $STATUS
+
       - name: Summary
         if: always()
         run: |
@@ -122,6 +146,7 @@ jobs:
             echo "- Agy2 module tests: ${{ steps.t_agy2.outcome }}"
             echo "- Simulator build: ${{ steps.build_sim.outcome }}"
             echo "- Launch and screenshots: ${{ steps.smoke.outcome }}"
+            echo "- iPad UI tour: ${{ steps.tour.outcome }}"
             echo ""
             echo "Test counts:"
             grep -hE "Executed [0-9]+ tests" "$OUT"/tests-*.log 2>/dev/null | tail -n 4 || true
