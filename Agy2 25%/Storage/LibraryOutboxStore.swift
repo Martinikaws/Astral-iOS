@@ -373,7 +373,7 @@ public final class LibraryOutboxStore: ObservableObject, @unchecked Sendable {
         guard shouldLaunch else { return }
 
         let task = Task { [weak self] in
-            await self?.runWorkerLoop()
+            _ = await self?.runWorkerLoop()
         }
         lock.withSync {
             workerTask = task

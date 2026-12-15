@@ -685,36 +685,34 @@ struct CollectionDetailView: View {
                     .astralCardChrome(tokens: tokens)
             } else {
                 LazyVStack(spacing: tokens.spacingSmall) {
-                    ForEach(Array(allTracks.enumerated()), id: \.offset) { index, track in
-                        let itemKey = localItems.indices.contains(index) ? localItems[index].key : nil
-                        TrackRowView(
-                            track: track,
-                            queueContext: allTracks,
-                            queueIndex: index,
-                            onRemoveFromPlaylist: itemKey.map { key in
-                                {
-                                    playlistEditor.removeItem(key: key, fromLocalCollectionID: collectionID)
-                                }
-                            },
-                            onMoveUpInPlaylist: index > 0 ? {
-                                playlistEditor.reorderItem(
-                                    inLocalCollectionID: collectionID,
-                                    fromIndex: index,
-                                    toIndex: index - 1
-                                )
-                            } : nil,
-                            onMoveDownInPlaylist: index + 1 < allTracks.count ? {
-                                playlistEditor.reorderItem(
-                                    inLocalCollectionID: collectionID,
-                                    fromIndex: index,
-                                    toIndex: index + 1
-                                )
-                            } : nil
-                        )
+                    ForEach(0..<allTracks.count, id: \.self) { index in
+                        localPlaylistRow(index: index)
                     }
                 }
             }
         }
+    }
+
+    @MainActor private func localPlaylistRow(index: Int) -> TrackRowView {
+        let track = allTracks[index]
+        let itemKey: String? = localItems.indices.contains(index) ? localItems[index].key : nil
+        let remove: (@MainActor () -> Void)? = itemKey.map { key in
+            { playlistEditor.removeItem(key: key, fromLocalCollectionID: collectionID) }
+        }
+        let moveUp: (@MainActor () -> Void)? = index > 0 ? {
+            playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index - 1)
+        } : nil
+        let moveDown: (@MainActor () -> Void)? = index + 1 < allTracks.count ? {
+            playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index + 1)
+        } : nil
+        return TrackRowView(
+            track: track,
+            queueContext: allTracks,
+            queueIndex: index,
+            onRemoveFromPlaylist: remove,
+            onMoveUpInPlaylist: moveUp,
+            onMoveDownInPlaylist: moveDown
+        )
     }
 
     private var renameLocalPlaylistSheet: some View {
