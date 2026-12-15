@@ -137,6 +137,22 @@ jobs:
           ls "$OUT/ui-tour" | tee "$OUT/ui-tour/files.txt"
           exit $STATUS
 
+      - name: Zip a simulator build of the app (Appetize or any simulator)
+        id: simzip
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd "$SPEC_DIR"
+          xcodebuild -project Astral.xcodeproj -scheme Astral -configuration Debug \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO -derivedDataPath "$RUNNER_TEMP/dd-both" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -n 15
+          APP=$(find "$RUNNER_TEMP/dd-both/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          lipo -info "$APP/Astral" | tee "$OUT/simulator-app-archs.txt"
+          ditto -c -k --keepParent "$APP" "$OUT/Astral-simulator-app.zip"
+          ls -la "$OUT/Astral-simulator-app.zip"
+
       - name: Summary
         if: always()
         run: |
@@ -147,6 +163,7 @@ jobs:
             echo "- Simulator build: ${{ steps.build_sim.outcome }}"
             echo "- Launch and screenshots: ${{ steps.smoke.outcome }}"
             echo "- iPad UI tour: ${{ steps.tour.outcome }}"
+            echo "- Simulator app zip: ${{ steps.simzip.outcome }}"
             echo ""
             echo "Test counts:"
             grep -hE "Executed [0-9]+ tests" "$OUT"/tests-*.log 2>/dev/null | tail -n 4 || true

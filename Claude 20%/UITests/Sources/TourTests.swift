@@ -29,10 +29,14 @@ final class TourTests: XCTestCase {
         let candidates = [app.buttons.matching(predicate).firstMatch,
                           app.staticTexts.matching(predicate).firstMatch,
                           app.otherElements.matching(predicate).firstMatch]
-        for element in candidates where element.waitForExistence(timeout: wait) {
-            element.tap()
-            return true
-        }
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            for element in candidates where element.exists && element.isHittable {
+                element.tap()
+                return true
+            }
+            usleep(300_000)
+        } while Date() < deadline
         return false
     }
 
@@ -71,9 +75,18 @@ final class TourTests: XCTestCase {
                 if tap(app, "Now Playing", wait: 2) || tap(app, "Expand", wait: 2) {
                     pause(3)
                     shot(app, "\(tag)-player")
-                    if tap(app, "Lyrics", wait: 2) { pause(2); shot(app, "\(tag)-player-lyrics") }
-                    if tap(app, "Queue", wait: 2) { pause(2); shot(app, "\(tag)-player-queue") }
-                    if tap(app, "Close", wait: 2) || tap(app, "Dismiss", wait: 2) { pause(2) }
+                    if tap(app, "Queue", wait: 2) {
+                        pause(2); shot(app, "\(tag)-player-queue")
+                        _ = tap(app, "Close queue", wait: 2) || tap(app, "Done", wait: 2) || tap(app, "Close", wait: 2)
+                        pause(2)
+                    }
+                    if tap(app, "Lyrics", wait: 2) {
+                        pause(2); shot(app, "\(tag)-player-lyrics")
+                        _ = tap(app, "Close lyrics", wait: 2)
+                        pause(2)
+                    }
+                    _ = tap(app, "Dismiss Now Playing", wait: 2)
+                    pause(2)
                 }
             }
             if tap(app, "Settings", wait: 2) { pause(2); shot(app, "\(tag)-settings") }
