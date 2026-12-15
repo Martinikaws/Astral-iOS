@@ -686,14 +686,14 @@ struct CollectionDetailView: View {
             } else {
                 LazyVStack(spacing: tokens.spacingSmall) {
                     ForEach(0..<allTracks.count, id: \.self) { index in
-                        localPlaylistRow(index: index)
+                        localPlaylistRow(index: index, allTracks: allTracks, localItems: localItems)
                     }
                 }
             }
         }
     }
 
-    @MainActor private func localPlaylistRow(index: Int) -> TrackRowView {
+    @MainActor private func localPlaylistRow(index: Int, allTracks: [TrackItem], localItems: [LocalPlaylistItem]) -> TrackRowView {
         let track = allTracks[index]
         let itemKey: String? = localItems.indices.contains(index) ? localItems[index].key : nil
         let remove: (@MainActor () -> Void)? = itemKey.map { key in
