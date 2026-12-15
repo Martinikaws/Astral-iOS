@@ -699,12 +699,14 @@ struct CollectionDetailView: View {
         let remove: (@MainActor () -> Void)? = itemKey.map { key in
             { playlistEditor.removeItem(key: key, fromLocalCollectionID: collectionID) }
         }
-        let moveUp: (@MainActor () -> Void)? = index > 0 ? {
-            playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index - 1)
-        } : nil
-        let moveDown: (@MainActor () -> Void)? = index + 1 < allTracks.count ? {
-            playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index + 1)
-        } : nil
+        var moveUp: (@MainActor () -> Void)?
+        if index > 0 {
+            moveUp = { playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index - 1) }
+        }
+        var moveDown: (@MainActor () -> Void)?
+        if index + 1 < allTracks.count {
+            moveDown = { playlistEditor.reorderItem(inLocalCollectionID: collectionID, fromIndex: index, toIndex: index + 1) }
+        }
         return TrackRowView(
             track: track,
             queueContext: allTracks,
