@@ -255,12 +255,16 @@ final class SponsorBlockTests: XCTestCase {
         XCTAssertFalse(player.muted)
 
         player.positionMs = 1_000
+        _ = await controller.tick()
+        XCTAssertTrue(player.muted)
         config.categories = []
         let idle = await controller.tick()
         XCTAssertEqual(idle, SponsorBlockController.idleMs)
         XCTAssertFalse(player.muted)
 
         config.categories = ["sponsor"]
+        _ = await controller.tick()
+        XCTAssertTrue(player.muted)
         player.currentURI = "spotify:track:x"
         _ = await controller.tick()
         XCTAssertFalse(player.muted)

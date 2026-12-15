@@ -91,6 +91,21 @@ targets:
         excludes:
           - "**/Tests/**"
           - "**/Package.swift"
+      - path: ../SponsorBlock
+        group: SponsorBlock
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
+      - path: ../Recap
+        group: Recap
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
+      - path: ../Downloads
+        group: Downloads
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
       - path: Assets.xcassets
       # Optional post-v1 Agy2 modules (currently excluded; uncomment when ready):
       # - path: ../Lossless
@@ -161,6 +176,9 @@ targets:
     #   - Lyrics: Foundation
     #   - Extensions: CryptoKit, Foundation, JavaScriptCore
     #   - Diagnostics: CryptoKit, Foundation, MetricKit, UIKit
+    #   - SponsorBlock: CryptoKit, Foundation
+    #   - Recap: Foundation, SwiftUI (#if canImport(AstralStorage) is skipped in app target)
+    #   - Downloads: Combine, Foundation (#if canImport(AstralStorage) is skipped in app target)
     #
     # *Note on CommonCrypto (used in Storage/OfflineCrypto.swift): Apple ships CommonCrypto as a
     # built-in Clang module inside libSystem (there is NO `CommonCrypto.framework`), so it must
