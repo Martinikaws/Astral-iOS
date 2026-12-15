@@ -138,10 +138,23 @@ enum AstralDiagnosticsExporter {
 struct ActivityShareSheetPresenter: UIViewControllerRepresentable {
     let fileURL: URL?
     let onDismiss: @MainActor (URL) -> Void
+    let onPresentationFailed: (@MainActor (URL) -> Void)?
+
+    init(
+        fileURL: URL?,
+        onDismiss: @escaping @MainActor (URL) -> Void,
+        onPresentationFailed: (@MainActor (URL) -> Void)? = nil
+    ) {
+        self.fileURL = fileURL
+        self.onDismiss = onDismiss
+        self.onPresentationFailed = onPresentationFailed
+    }
 
     @MainActor
     final class Coordinator {
         var presentedURL: URL?
+        var pendingURL: URL?
+        var retryTask: Task<Void, Never>?
         weak var presentedController: UIActivityViewController?
     }
 
@@ -157,50 +170,108 @@ struct ActivityShareSheetPresenter: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        let coordinator = context.coordinator
         if let url = fileURL {
-            guard context.coordinator.presentedURL != url,
-                  context.coordinator.presentedController == nil else {
+            guard coordinator.presentedURL != url,
+                  coordinator.pendingURL != url,
+                  coordinator.presentedController == nil else {
                 return
             }
-            guard let host = Self.topPresenter(from: uiViewController),
-                  !host.isBeingDismissed,
-                  !host.isBeingPresented else {
-                return
-            }
-
-            let activityVC = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            if let popover = activityVC.popoverPresentationController {
-                popover.sourceView = host.view
-                popover.sourceRect = CGRect(
-                    x: host.view.bounds.midX,
-                    y: host.view.bounds.midY,
-                    width: 0,
-                    height: 0
-                )
-                popover.permittedArrowDirections = []
-            }
-
-            context.coordinator.presentedURL = url
-            context.coordinator.presentedController = activityVC
-
-            let coordinator = context.coordinator
-            let dismissCallback = onDismiss
-            activityVC.completionWithItemsHandler = { _, _, _, _ in
-                Task { @MainActor in
-                    coordinator.presentedURL = nil
-                    coordinator.presentedController = nil
-                    dismissCallback(url)
+            coordinator.retryTask?.cancel()
+            coordinator.retryTask = nil
+            coordinator.pendingURL = url
+            presentIfReady(
+                url: url,
+                from: uiViewController,
+                coordinator: coordinator,
+                remainingRetries: 3
+            )
+        } else {
+            coordinator.retryTask?.cancel()
+            coordinator.retryTask = nil
+            coordinator.pendingURL = nil
+            if let presented = coordinator.presentedController {
+                coordinator.presentedController = nil
+                coordinator.presentedURL = nil
+                if !presented.isBeingDismissed {
+                    presented.dismiss(animated: true)
                 }
             }
+        }
+    }
 
-            host.present(activityVC, animated: true)
-        } else if let presented = context.coordinator.presentedController {
-            context.coordinator.presentedController = nil
-            context.coordinator.presentedURL = nil
-            if !presented.isBeingDismissed {
-                presented.dismiss(animated: true)
+    private func presentIfReady(
+        url: URL,
+        from uiViewController: UIViewController,
+        coordinator: Coordinator,
+        remainingRetries: Int
+    ) {
+        guard coordinator.pendingURL == url, coordinator.presentedController == nil else {
+            return
+        }
+
+        guard let host = Self.topPresenter(from: uiViewController),
+              !host.isBeingDismissed,
+              !host.isBeingPresented else {
+            if remainingRetries > 0 {
+                let dismissCallback = onDismiss
+                let failedCallback = onPresentationFailed
+                coordinator.retryTask = Task { @MainActor [weak uiViewController, weak coordinator] in
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled,
+                          let uiViewController,
+                          let coordinator,
+                          coordinator.pendingURL == url,
+                          coordinator.presentedController == nil else {
+                        return
+                    }
+                    ActivityShareSheetPresenter(
+                        fileURL: url,
+                        onDismiss: dismissCallback,
+                        onPresentationFailed: failedCallback
+                    ).presentIfReady(
+                        url: url,
+                        from: uiViewController,
+                        coordinator: coordinator,
+                        remainingRetries: remainingRetries - 1
+                    )
+                }
+            } else {
+                coordinator.pendingURL = nil
+                coordinator.retryTask = nil
+                onPresentationFailed?(url)
+                onDismiss(url)
+            }
+            return
+        }
+
+        let activityVC = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = activityVC.popoverPresentationController {
+            popover.sourceView = host.view
+            popover.sourceRect = CGRect(
+                x: host.view.bounds.midX,
+                y: host.view.bounds.midY,
+                width: 0,
+                height: 0
+            )
+            popover.permittedArrowDirections = []
+        }
+
+        coordinator.pendingURL = nil
+        coordinator.retryTask = nil
+        coordinator.presentedURL = url
+        coordinator.presentedController = activityVC
+
+        let dismissCallback = onDismiss
+        activityVC.completionWithItemsHandler = { _, _, _, _ in
+            Task { @MainActor in
+                coordinator.presentedURL = nil
+                coordinator.presentedController = nil
+                dismissCallback(url)
             }
         }
+
+        host.present(activityVC, animated: true)
     }
 
     private static func topPresenter(from viewController: UIViewController) -> UIViewController? {
@@ -266,12 +337,18 @@ struct SendLogsButton: View {
                 }
             }
             .background(
-                ActivityShareSheetPresenter(fileURL: exportedZipURL) { finishedURL in
-                    if exportedZipURL == finishedURL {
-                        exportedZipURL = nil
+                ActivityShareSheetPresenter(
+                    fileURL: exportedZipURL,
+                    onDismiss: { finishedURL in
+                        if exportedZipURL == finishedURL {
+                            exportedZipURL = nil
+                        }
+                        try? FileManager.default.removeItem(at: finishedURL)
+                    },
+                    onPresentationFailed: { _ in
+                        exportErrorMessage = "Could not open the share sheet right now. Try again."
                     }
-                    try? FileManager.default.removeItem(at: finishedURL)
-                }
+                )
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)

@@ -149,6 +149,47 @@ public enum LyricsVersions {
     }
 }
 
+// MARK: - Checked Lyric Timestamp Math
+
+/// Shared checked timestamp conversion and arithmetic helpers for all lyrics parsers/providers.
+/// Rejects NaN, infinity, negative values, and values beyond 24 hours so malformed third-party
+/// timing data can never trap with an `Int64` overflow.
+enum LyricsTimeMath {
+    /// 24 hours in milliseconds — upper bound for any valid track/podcast lyric timestamp.
+    static let maxTimestampMs: Int64 = 86_400_000
+    static let maxTimestampSeconds: Double = Double(maxTimestampMs) / 1_000.0
+
+    static func safeMs(fromSeconds seconds: Double) -> Int64? {
+        guard seconds.isFinite, seconds >= 0.0, seconds <= maxTimestampSeconds else {
+            return nil
+        }
+        return Int64((seconds * 1_000.0).rounded())
+    }
+
+    static func safeMs(fromMilliseconds ms: Double) -> Int64? {
+        guard ms.isFinite, ms >= 0.0, ms <= Double(maxTimestampMs) else {
+            return nil
+        }
+        return Int64(ms.rounded())
+    }
+
+    static func clampedAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        if overflow {
+            return rhs >= 0 ? maxTimestampMs : 0
+        }
+        return min(max(0, sum), maxTimestampMs)
+    }
+
+    static func clampedSubtract(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+        let (diff, overflow) = lhs.subtractingReportingOverflow(rhs)
+        if overflow {
+            return rhs < 0 ? maxTimestampMs : 0
+        }
+        return min(max(0, diff), maxTimestampMs)
+    }
+}
+
 // MARK: - Apple Music / AMLL TTML Parser (ported from LyricsApi.parseTtml)
 
 /// Parses Apple Music / AMLL / Unison TTML XML documents into a `LyricsTimeline`.
@@ -170,20 +211,21 @@ public enum LyricsTTMLParser {
     }
 
     /// Parses TTML clock expressions (`"11.859"`, `"1:02.345"`, `"00:01:02.345"`, `"12.3s"`) to ms.
-    /// Returns `-1` when blank or invalid.
+    /// Returns `-1` when blank, invalid, negative, or beyond realistic duration bounds.
     public static func parseClockMs(_ value: String?) -> Int64 {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return -1
         }
         let cleaned = raw.hasSuffix("s") ? String(raw.dropLast()) : raw
         let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
-        guard !parts.isEmpty else { return -1 }
+        guard !parts.isEmpty, parts.count <= 3 else { return -1 }
         var totalSeconds = 0.0
         for part in parts {
-            guard let numeric = Double(part), numeric.isFinite else { return -1 }
+            guard let numeric = Double(part), numeric.isFinite, numeric >= 0.0 else { return -1 }
             totalSeconds = totalSeconds * 60.0 + numeric
+            guard totalSeconds.isFinite, totalSeconds <= LyricsTimeMath.maxTimestampSeconds else { return -1 }
         }
-        return Int64((totalSeconds * 1000.0).rounded())
+        return LyricsTimeMath.safeMs(fromSeconds: totalSeconds) ?? -1
     }
 
     fileprivate static func tidy(_ text: String) -> String {
@@ -243,6 +285,7 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
 
     private var leadSpans: [RawSpan] = []
     private var leadPlain = ""
+    private var leadPrefix = ""
     private var activeWordStart: Int64 = -1
     private var activeWordEnd: Int64 = 0
     private var activeWordText = ""
@@ -335,6 +378,7 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
             lineVoice = LyricsTTMLParser.voiceNumber(from: lineAgent)
             leadSpans = []
             leadPlain = ""
+            leadPrefix = ""
             activeWordStart = -1
             bgSpans = []
             bgPlain = ""
@@ -366,6 +410,8 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
                 activeWordText.append(string)
             } else if !leadSpans.isEmpty {
                 leadSpans[leadSpans.count - 1].text.append(string)
+            } else {
+                leadPrefix.append(string)
             }
             leadPlain.append(string)
 
@@ -463,6 +509,18 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         }
 
         guard !text.isEmpty else { return }
+
+        let trimmedLeadPrefix = LyricsTTMLParser.tidy(leadPrefix)
+        if !trimmedLeadPrefix.isEmpty, let firstWord = fgWords.first {
+            let prefixStart = lineStartMs >= 0 ? min(lineStartMs, firstWord.startMs) : firstWord.startMs
+            let prefixWord = LyricsWord(
+                text: trimmedLeadPrefix,
+                startMs: prefixStart,
+                endMs: max(prefixStart, firstWord.startMs),
+                isPartOfWord: false
+            )
+            fgWords.insert(prefixWord, at: 0)
+        }
 
         let resolvedStart: Int64
         if lineStartMs >= 0 {

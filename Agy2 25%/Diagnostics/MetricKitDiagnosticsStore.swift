@@ -59,10 +59,11 @@ public final class MetricKitDiagnosticsStore: @unchecked Sendable {
     public func savePayloadData(_ data: Data, timestamp: Date = Date()) -> URL? {
         guard isEnabled, !data.isEmpty else { return nil }
 
+        let redactedText: String
         let sanitizedData: Data
         if let text = String(data: data, encoding: .utf8) {
-            let redacted = LogRedactor.redactDocument(text)
-            sanitizedData = Data(redacted.utf8)
+            redactedText = LogRedactor.redactDocument(text)
+            sanitizedData = Data(redactedText.utf8)
         } else {
             // Non-UTF-8 payloads are not expected from `MXDiagnosticPayload.jsonRepresentation()`.
             return nil
@@ -70,7 +71,11 @@ public final class MetricKitDiagnosticsStore: @unchecked Sendable {
 
         let boundedData: Data
         if sanitizedData.count > maxPayloadBytes {
-            boundedData = Data(sanitizedData.prefix(maxPayloadBytes))
+            boundedData = Self.makeTruncatedJSONPayload(
+                redactedText: redactedText,
+                originalByteCount: sanitizedData.count,
+                maxPayloadBytes: maxPayloadBytes
+            )
         } else {
             boundedData = sanitizedData
         }
@@ -141,6 +146,52 @@ public final class MetricKitDiagnosticsStore: @unchecked Sendable {
         }
     }
 
+    private static func makeTruncatedJSONPayload(
+        redactedText: String,
+        originalByteCount: Int,
+        maxPayloadBytes: Int
+    ) -> Data {
+        // Reserve room for wrapper JSON keys and JSON string escaping, then shrink on scalar boundaries.
+        var previewLimit = max(0, maxPayloadBytes - 256)
+        while previewLimit > 0 {
+            let preview = utf8SafePrefix(of: redactedText, maxBytes: previewLimit)
+            let wrapper: [String: Any] = [
+                "truncated": true,
+                "originalByteCount": originalByteCount,
+                "maxPayloadBytes": maxPayloadBytes,
+                "preview": preview,
+            ]
+            if let encoded = try? JSONSerialization.data(withJSONObject: wrapper, options: [.sortedKeys]),
+               encoded.count <= maxPayloadBytes {
+                return encoded
+            }
+            previewLimit /= 2
+        }
+        let minimal: [String: Any] = [
+            "truncated": true,
+            "originalByteCount": originalByteCount,
+            "maxPayloadBytes": maxPayloadBytes,
+        ]
+        return (try? JSONSerialization.data(withJSONObject: minimal, options: [.sortedKeys]))
+            ?? Data(#"{"truncated":true}"#.utf8)
+    }
+
+    /// Returns the longest UTF-8-valid prefix of `text` whose UTF-8 encoding is at most `maxBytes` bytes.
+    private static func utf8SafePrefix(of text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        var bytesUsed = 0
+        var endIndex = text.startIndex
+        for scalar in text.unicodeScalars {
+            let scalarLen = scalar.utf8.count
+            if bytesUsed + scalarLen > maxBytes {
+                break
+            }
+            bytesUsed += scalarLen
+            endIndex = text.unicodeScalars.index(after: endIndex)
+        }
+        return String(text[..<endIndex])
+    }
+
     private static func shortSHA256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -168,6 +219,7 @@ public final class MetricKitDiagnosticsCollector: NSObject, @unchecked Sendable 
     private let logStore: AppLogStore
     private let isEnabled: Bool
     private let lock = NSLock()
+    private let processingQueue = DispatchQueue(label: "app.astral.diagnostics.metrickit", qos: .utility)
     private var isStarted = false
 
     public init(
@@ -197,7 +249,9 @@ public final class MetricKitDiagnosticsCollector: NSObject, @unchecked Sendable 
         MXMetricManager.shared.add(self)
         let pastPayloads = MXMetricManager.shared.pastDiagnosticPayloads
         if !pastPayloads.isEmpty {
-            handleDiagnosticPayloads(pastPayloads)
+            processingQueue.async { [weak self] in
+                self?.handleDiagnosticPayloads(pastPayloads)
+            }
         }
         #endif
     }

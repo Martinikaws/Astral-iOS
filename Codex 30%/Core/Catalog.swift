@@ -11,6 +11,8 @@ public struct CatalogSong: Equatable, Sendable {
     public let milliseconds: Int64
     public let playable: Bool
 
+    var durationSeconds: Int { Int(max(0, milliseconds) / 1000) }
+
     public init(uri: String, title: String, artists: [String], milliseconds: Int64, playable: Bool) {
         self.uri = uri
         self.title = title
@@ -275,10 +277,12 @@ enum CatalogRead {
         }
     }
 
-    static func spotifyCollectionRows(_ answer: Object, playlist: Bool) throws -> [CatalogSong] {
-        let path = playlist ? "data.playlistV2.content.items" : "data.albumUnion.tracksV2.items"
-        let rows = try spotifyItems(answer, at: path)
-        return rows.compactMap { spotifySong($0.path(playlist ? "itemV2.data" : "track")) }
+    static func spotifyCollectionPage(_ answer: Object, playlist: Bool, offset: Int,
+                                      limit: Int) throws -> LibraryPage<CatalogSong> {
+        let path = playlist ? "data.playlistV2.content" : "data.albumUnion.tracksV2"
+        return try spotifyPage(answer, path: path, offset: offset, limit: limit) { row in
+            spotifySong(row.path(playlist ? "itemV2.data" : "track"))
+        }
     }
 
     private static func spotifySong(_ object: Any?, fallbackURI: String? = nil) -> CatalogSong? {
@@ -313,7 +317,7 @@ enum CatalogRead {
     // Android SpotifyLibrary.kt:115-148 and Mappers.kt:203-229.
     static func spotifyLibraryCollections(_ answer: Object, kind: CatalogCollection.Kind?,
                                           offset: Int, limit: Int) throws -> LibraryPage<LibraryCollection> {
-        try spotifyLibraryPage(answer, path: "data.me.libraryV3", offset: offset, limit: limit) { row in
+        try spotifyPage(answer, path: "data.me.libraryV3", offset: offset, limit: limit) { row in
             guard let wrapper = row["item"] as? Object,
                   let collection = spotifyCollection(wrapper),
                   kind == nil || kind == collection.kind else { return nil }
@@ -326,7 +330,7 @@ enum CatalogRead {
     }
 
     static func spotifyLikedTracks(_ answer: Object, offset: Int, limit: Int) throws -> LibraryPage<LibraryTrack> {
-        try spotifyLibraryPage(answer, path: "data.me.library.tracks", offset: offset, limit: limit) { row in
+        try spotifyPage(answer, path: "data.me.library.tracks", offset: offset, limit: limit) { row in
             let track = row.path("track.data")
             guard let song = spotifySong(track, fallbackURI: row.path("track._uri") as? String) else { return nil }
             let sources = (track as? Object)?.path("albumOfTrack.coverArt.sources") as? [Object] ?? []
@@ -358,7 +362,7 @@ enum CatalogRead {
             }.first
     }
 
-    private static func spotifyLibraryPage<Item: Equatable & Sendable>(
+    private static func spotifyPage<Item: Equatable & Sendable>(
         _ answer: Object, path: String, offset: Int, limit: Int, map: (Object) -> Item?
     ) throws -> LibraryPage<Item> {
         guard let page = answer.path(path) as? Object, let rows = page["items"] as? [Any] else {
@@ -366,9 +370,17 @@ enum CatalogRead {
         }
         let items = rows.compactMap { ($0 as? Object).flatMap(map) }
         let total = page["totalCount"] as? Int
+        if let cursor = page.path("pagingInfo.nextOffset") as? Int, cursor > offset,
+           cursor <= Int(Int32.max), total.map({ cursor < $0 }) ?? true {
+            return LibraryPage(items: items, totalCount: total, nextOffset: cursor)
+        }
         let (next, overflow) = offset.addingReportingOverflow(rows.count)
-        let hasMore = !overflow && next <= Int(Int32.max) && !rows.isEmpty &&
-            (total.map { next < $0 } ?? (rows.count >= limit))
+        // An empty raw page cannot advance a cursor that still advertises rows.
+        // A nonempty page mapping to zero songs, however, must still advance.
+        guard !overflow, next <= Int(Int32.max), !rows.isEmpty || (total ?? offset) <= offset else {
+            throw CatalogFailure.malformed
+        }
+        let hasMore = total.map { next < $0 } ?? (rows.count >= limit)
         return LibraryPage(items: items, totalCount: total, nextOffset: hasMore ? next : nil)
     }
 

@@ -41,10 +41,21 @@ public enum SecureRandom {
 public protocol SecretStore: Sendable {
     func loadData(account: String) throws -> Data?
     func saveData(_ data: Data, account: String) throws
+    /// Atomically saves `data` only if no entry currently exists for `account`.
+    /// Returns `true` if `data` was stored, or `false` if an existing entry won the race.
+    func saveDataIfAbsent(_ data: Data, account: String) throws -> Bool
     func delete(account: String) throws
 }
 
 extension SecretStore {
+    public func saveDataIfAbsent(_ data: Data, account: String) throws -> Bool {
+        if try loadData(account: account) != nil {
+            return false
+        }
+        try saveData(data, account: account)
+        return true
+    }
+
     public func loadString(account: String) throws -> String? {
         guard let data = try loadData(account: account) else { return nil }
         guard let string = String(data: data, encoding: .utf8) else {
@@ -127,6 +138,24 @@ public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
         throw SecretStoreError.keychainStatus(addStatus)
     }
 
+    public func saveDataIfAbsent(_ data: Data, account: String) throws -> Bool {
+        var addQuery = baseQuery(account: account)
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = accessibility
+
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+            return true
+        }
+        if addStatus == errSecDuplicateItem {
+            return false
+        }
+        if addStatus == errSecInteractionNotAllowed {
+            throw SecretStoreError.interactionNotAllowed
+        }
+        throw SecretStoreError.keychainStatus(addStatus)
+    }
+
     public func delete(account: String) throws {
         let query = baseQuery(account: account)
         let status = SecItemDelete(query as CFDictionary)
@@ -171,6 +200,16 @@ public final class InMemorySecretStore: SecretStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         entries[account] = data
+    }
+
+    public func saveDataIfAbsent(_ data: Data, account: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if entries[account] != nil {
+            return false
+        }
+        entries[account] = data
+        return true
     }
 
     public func delete(account: String) throws {

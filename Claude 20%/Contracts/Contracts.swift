@@ -32,7 +32,7 @@ extension TrackItem {
             title: song.title,
             artistName: song.artists.joined(separator: ", "),
             albumTitle: "",
-            durationSeconds: Int(song.milliseconds / 1000),
+            durationSeconds: song.durationSeconds,
             isExplicit: false,
             accentHex: Self.stableAccent(for: song.uri),
             artworkURL: nil
@@ -65,7 +65,7 @@ extension MediaCardItem {
 // MARK: - Playback
 
 /// One shape for both providers' page-reported playback, so the UI store has a single thing to bind to.
-struct PlaybackSnapshot: Equatable {
+struct PlaybackSnapshot: Equatable, Sendable {
     var trackID: String?
     var isPaused: Bool
     var isBuffering: Bool

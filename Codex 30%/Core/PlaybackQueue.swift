@@ -30,6 +30,10 @@ struct AstralPlaybackQueue: Equatable, Sendable {
 
     var current: Entry? { index.map { entries[$0] } }
 
+    // The mini-player uses a nil current item to offer the idle queue.
+    // Resolve its first playable occurrence only when Play is requested.
+    var resumeIndex: Int? { index ?? nextIndex }
+
     var nextIndex: Int? {
         guard let index else { return entries.firstIndex { $0.song.playable } }
         return entries.indices.dropFirst(index + 1).first { entries[$0].song.playable }

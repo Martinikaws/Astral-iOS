@@ -23,6 +23,10 @@ struct OnboardingView: View {
                     brandHeader
                         .padding(.top, lookStore.tokens.spacingLarge)
 
+                    if let notice = session.restoreNotice {
+                        restoreNoticeCard(notice)
+                    }
+
                     VStack(alignment: .leading, spacing: lookStore.tokens.spacingMedium) {
                         Text("Connect a Music Service")
                             .font(.headline)
@@ -98,6 +102,60 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func restoreNoticeCard(_ notice: SessionStore.RestoreNotice) -> some View {
+        VStack(alignment: .leading, spacing: lookStore.tokens.spacingSmall) {
+            HStack(alignment: .top, spacing: lookStore.tokens.spacingSmall) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(lookStore.tokens.accent)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+
+                Text(notice.message)
+                    .font(.subheadline)
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    session.dismissRestoreNotice()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(lookStore.tokens.secondaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notice")
+            }
+
+            if notice.canRetryRestore {
+                Button {
+                    session.retryRestoreSession()
+                } label: {
+                    Text("Retry Restore")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(lookStore.tokens.onAccent)
+                        .padding(.horizontal, lookStore.tokens.spacingMedium)
+                        .frame(minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous)
+                                .fill(lookStore.tokens.accent)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: lookStore.tokens.controlCornerRadius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Retry restoring \(notice.provider.displayName) session")
+                .accessibilityHint("Attempts to reconnect your saved session without signing in again")
+            }
+        }
+        .padding(lookStore.tokens.spacingMedium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .astralCardChrome(tokens: lookStore.tokens)
     }
 
     private func providerButton(for provider: AccountProvider) -> some View {

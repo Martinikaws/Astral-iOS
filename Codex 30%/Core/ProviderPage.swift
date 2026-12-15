@@ -148,6 +148,16 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard requestScope == scope else { throw CancellationError() }
     }
 
+    // A watch navigation or player recovery can invalidate the page while
+    // the same screen still awaits a result. Give that screen a retry action.
+    func catalogError(_ error: Error, scope: Int) -> Error {
+        if closed || Task.isCancelled { return CancellationError() }
+        if requestScope == scope || CoreProviderFailure.from(error) == .libraryChangeUnconfirmed {
+            return error
+        }
+        return CoreProviderFailure.pageChanged
+    }
+
     func close() {
         closed = true
         loadID += 1
@@ -184,6 +194,10 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             // Canceling the Swift request cannot cancel an already-dispatched page command.
             open()
         }
+        pauseMedia()
+    }
+
+    func pauseMedia() {
         guard !isPausingMedia else { return }
         isPausingMedia = true
         view.pauseAllMediaPlayback { [weak self] in

@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   build-unsigned-ipa:
-    name: Build Unsigned iOS IPA (iOS 16.0+)
+    name: Build Unsigned iOS IPA (iOS 15.0+)
     runs-on: macos-15
 
     env:

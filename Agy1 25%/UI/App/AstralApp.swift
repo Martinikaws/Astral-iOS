@@ -132,6 +132,9 @@ struct RootFlowView: View {
         library.onLikedTracksLoaded = { [weak playback] tracks in
             playback?.recordKnownLikedTracks(tracks)
         }
+        library.onLikedTracksCompleteRefresh = { [weak playback] likedIDs in
+            playback?.reconcileCompleteLikedTracks(likedIDs)
+        }
         playback.onConfirmedTrackLikeChange = { [weak library] track, isLiked in
             library?.applyConfirmedTrackLikeChange(track: track, isLiked: isLiked)
         }

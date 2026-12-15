@@ -53,6 +53,13 @@ jobs:
           set -o pipefail
           xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-agy2.log" | tail -n 40
 
+      - name: JS provider bridge tests (Node)
+        id: t_bridges
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          node --test "Codex 30%/Checks/ProviderBridges.test.js" 2>&1 | tee "$OUT/tests-bridges.log"
+
       - name: Collect crash reports from the test runs
         if: always()
         continue-on-error: true
@@ -160,6 +167,7 @@ jobs:
             echo "## iOS tests and simulator smoke"
             echo "- Codex core tests: ${{ steps.t_core.outcome }}"
             echo "- Agy2 module tests: ${{ steps.t_agy2.outcome }}"
+            echo "- JS provider bridge tests: ${{ steps.t_bridges.outcome }}"
             echo "- Simulator build: ${{ steps.build_sim.outcome }}"
             echo "- Launch and screenshots: ${{ steps.smoke.outcome }}"
             echo "- iPad UI tour: ${{ steps.tour.outcome }}"
@@ -187,3 +195,14 @@ jobs:
           path: ci-out
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Fail job if required unit tests or simulator build failed
+        if: always()
+        run: |
+          if [ "${{ steps.t_core.outcome }}" != "success" ] || \
+             [ "${{ steps.t_agy2.outcome }}" != "success" ] || \
+             [ "${{ steps.t_bridges.outcome }}" != "success" ] || \
+             [ "${{ steps.build_sim.outcome }}" != "success" ]; then
+            echo "Required check failed: t_core=${{ steps.t_core.outcome }} t_agy2=${{ steps.t_agy2.outcome }} t_bridges=${{ steps.t_bridges.outcome }} build_sim=${{ steps.build_sim.outcome }}" >&2
+            exit 1
+          fi

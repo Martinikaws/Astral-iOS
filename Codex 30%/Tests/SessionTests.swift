@@ -1,8 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import XCTest
+import WebKit
 @testable import AstralCore
 
 final class SessionTests: XCTestCase {
+    @MainActor
+    func testWatchNavigationAndPlayerRecoveryGiveCurrentReadersARetry() async {
+        for site in [ProviderPage.Site.youtubeMusic, .spotify] {
+            let page = ProviderPage(site: site, dataStore: .nonPersistent(), bridgeScript: "")
+            let scope = page.requestScope
+            XCTAssertTrue(page.catalogError(CancellationError(), scope: scope) is CancellationError)
+            page.invalidateRequests()
+            do {
+                try page.checkRequestScope(scope)
+                XCTFail("Stale page should reject the result")
+            } catch {
+                XCTAssertEqual(CoreProviderFailure.from(page.catalogError(error, scope: scope)), .pageChanged)
+            }
+            let unconfirmed = CoreProviderFailure.libraryChangeUnconfirmed
+            XCTAssertEqual(CoreProviderFailure.from(page.catalogError(unconfirmed, scope: scope)), unconfirmed)
+            let cancelled = Task { @MainActor in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return page.catalogError(PageChannel.Failure.reloaded, scope: scope) is CancellationError
+            }
+            let ignored = await cancelled.value
+            XCTAssertTrue(ignored)
+            page.close()
+            XCTAssertTrue(page.catalogError(PageChannel.Failure.reloaded, scope: scope) is CancellationError)
+        }
+    }
+
     func testProviderErrors() throws {
         let expired: CatalogRead.Object = ["errors": [["extensions": ["code": "UNAUTHENTICATED"]]]]
         XCTAssertThrowsError(try CatalogRead.checked(expired)) {
@@ -24,6 +51,10 @@ final class SessionTests: XCTestCase {
         let errors = [["message": "A different shelf could not be loaded"]]
         let partial = try CatalogRead.checked(["data": data, "errors": errors])
         XCTAssertEqual(try CatalogRead.spotifyRows(partial), [])
+        let throttle: CatalogRead.Object = ["extensions": ["http": ["status": 429]]]
+        XCTAssertThrowsError(try CatalogRead.checked(["data": data, "errors": [throttle]], allowPartial: false)) {
+            XCTAssertEqual(CoreProviderFailure.from($0), .rateLimited)
+        }
         XCTAssertThrowsError(try CatalogRead.checked(["data": NSNull(), "errors": errors])) {
             XCTAssertEqual($0 as? CatalogFailure, .provider)
         }

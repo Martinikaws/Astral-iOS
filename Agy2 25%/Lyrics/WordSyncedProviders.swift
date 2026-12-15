@@ -48,7 +48,7 @@ public struct SpicyLyricsProvider: LyricsProvider {
         }
 
         let response = try await httpClient.get(url: url, headers: headers)
-        if response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404 {
+        if response.statusCode == 404 {
             return nil
         }
         guard response.statusCode == 200 else {
@@ -175,7 +175,7 @@ public struct SpicyLyricsProvider: LyricsProvider {
                 endMs = rawEnd
             } else {
                 let dur = readTimeMs(obj, keys: ["Duration", "duration", "durationMs", "dur"], inSeconds: inSeconds)
-                endMs = dur > 0 ? startMs + dur : startMs
+                endMs = dur > 0 ? LyricsTimeMath.clampedAdd(startMs, dur) : startMs
             }
 
             let partOfWord = boolValue(obj, keys: ["PartOfWord", "partOfWord", "IsPartOfWord", "isPartOfWord"]) ?? false
@@ -262,28 +262,55 @@ public struct SpicyLyricsProvider: LyricsProvider {
     private static func detectSecondsScale(content: [[String: Any]], durationMs: Int64) -> Bool {
         var maxVal = 0.0
         var hasFraction = false
-        for item in content.prefix(12) {
-            let lead = (item["Lead"] as? [String: Any]) ?? (item["lead"] as? [String: Any]) ?? item
-            let syls = (lead["Syllables"] as? [[String: Any]]) ?? (lead["syllables"] as? [[String: Any]])
-            let target = syls?.first ?? lead
-            for key in ["StartTime", "startTime", "EndTime", "endTime", "startMs", "time"] {
-                guard let v = doubleValue(target, key: key), v >= 0 else { continue }
+        let unitlessKeys = ["StartTime", "startTime", "EndTime", "endTime", "time", "end"]
+        func inspect(_ obj: [String: Any]) {
+            for key in unitlessKeys {
+                guard let v = doubleValue(obj, key: key), v.isFinite, v >= 0 else { continue }
                 maxVal = max(maxVal, v)
                 if abs(v - v.rounded()) > 1e-4 {
                     hasFraction = true
                 }
             }
         }
+        for item in content {
+            let lead = (item["Lead"] as? [String: Any]) ?? (item["lead"] as? [String: Any]) ?? item
+            inspect(lead)
+            let syls = (lead["Syllables"] as? [[String: Any]])
+                ?? (lead["syllables"] as? [[String: Any]])
+                ?? (lead["Words"] as? [[String: Any]])
+                ?? (lead["words"] as? [[String: Any]])
+            if let syls {
+                for syl in syls {
+                    inspect(syl)
+                }
+            }
+        }
         if hasFraction { return true }
-        if durationMs > 10_000 && maxVal >= 1.0 && maxVal <= 2_000.0 { return true }
+        guard maxVal > 0 else { return false }
+        if durationMs > 0 {
+            let durationSec = Double(durationMs) / 1_000.0
+            return maxVal <= durationSec * 1.25 && maxVal < Double(durationMs) * 0.1
+        }
         return false
     }
 
+    private static let explicitMillisecondKeys: Set<String> = ["startMs", "endMs", "durationMs"]
+
     private static func readTimeMs(_ obj: [String: Any], keys: [String], inSeconds: Bool) -> Int64 {
         for key in keys {
-            if let v = doubleValue(obj, key: key), v.isFinite, v > 0 {
-                return Int64((inSeconds ? v * 1000.0 : v).rounded())
+            guard let v = doubleValue(obj, key: key), v.isFinite, v > 0 else { continue }
+            if explicitMillisecondKeys.contains(key) {
+                if let ms = LyricsTimeMath.safeMs(fromMilliseconds: v) {
+                    return ms
+                }
+                return 0
             }
+            if let ms = inSeconds
+                ? LyricsTimeMath.safeMs(fromSeconds: v)
+                : LyricsTimeMath.safeMs(fromMilliseconds: v) {
+                return ms
+            }
+            return 0
         }
         return 0
     }
@@ -426,7 +453,7 @@ public struct LrcMuxLyricsProvider: LyricsProvider {
             let candAlbum = (track["album"] as? String) ?? ""
             let candArtist = (track["artist"] as? String) ?? ""
             let candDurationSec = (track["duration"] as? NSNumber)?.doubleValue ?? 0.0
-            let candDurationMs = Int64((candDurationSec * 1000.0).rounded())
+            let candDurationMs = LyricsTimeMath.safeMs(fromSeconds: candDurationSec) ?? 0
 
             let theirs = [candTitle, candAlbum].filter { !$0.isEmpty }.joined(separator: " ")
             let ours = [query.title, query.album ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
@@ -457,13 +484,35 @@ public struct LrcMuxLyricsProvider: LyricsProvider {
             ? "LRCMux · \(origin!)"
             : "LRCMux"
 
-        // Decide ms vs seconds once for the entire response.
+        // Decide ms vs seconds once for the entire response using both line and word timestamps.
         var maxTime = 0.0
-        for line in rawLines {
-            if let s = (line["start"] as? NSNumber)?.doubleValue { maxTime = max(maxTime, s) }
-            if let e = (line["end"] as? NSNumber)?.doubleValue { maxTime = max(maxTime, e) }
+        var hasFraction = false
+        func sampleTime(_ value: Double) {
+            guard value.isFinite, value >= 0 else { return }
+            maxTime = max(maxTime, value)
+            if abs(value - value.rounded()) > 1e-4 {
+                hasFraction = true
+            }
         }
-        let toMs = maxTime > 1_000.0 ? 1.0 : 1_000.0
+        for line in rawLines {
+            if let s = (line["start"] as? NSNumber)?.doubleValue { sampleTime(s) }
+            if let e = (line["end"] as? NSNumber)?.doubleValue { sampleTime(e) }
+            if let rawWords = line["words"] as? [[String: Any]] {
+                for word in rawWords {
+                    if let s = (word["start"] as? NSNumber)?.doubleValue { sampleTime(s) }
+                    if let e = (word["end"] as? NSNumber)?.doubleValue { sampleTime(e) }
+                }
+            }
+        }
+        let inSeconds: Bool
+        if hasFraction {
+            inSeconds = true
+        } else if query.durationMs > 0 {
+            let durationSec = Double(query.durationMs) / 1_000.0
+            inSeconds = maxTime > 0 && maxTime <= durationSec * 1.25 && maxTime < Double(query.durationMs) * 0.1
+        } else {
+            inSeconds = maxTime > 0 && maxTime <= 1_000.0
+        }
 
         var lines: [LyricsLine] = []
         var anyTimed = false
@@ -473,9 +522,17 @@ public struct LrcMuxLyricsProvider: LyricsProvider {
         for line in rawLines {
             let lineText = (line["text"] as? String) ?? ""
             let rawWords = line["words"] as? [[String: Any]]
-            let parsedWords = parseWords(rawWords, lineText: lineText, toMs: toMs)
-            let explicitStart = (line["start"] as? NSNumber).map { Int64(($0.doubleValue * toMs).rounded()) }
-            let explicitEnd = (line["end"] as? NSNumber).map { Int64(($0.doubleValue * toMs).rounded()) }
+            let parsedWords = parseWords(rawWords, lineText: lineText, inSeconds: inSeconds)
+            let explicitStart = (line["start"] as? NSNumber).flatMap {
+                inSeconds
+                    ? LyricsTimeMath.safeMs(fromSeconds: $0.doubleValue)
+                    : LyricsTimeMath.safeMs(fromMilliseconds: $0.doubleValue)
+            }
+            let explicitEnd = (line["end"] as? NSNumber).flatMap {
+                inSeconds
+                    ? LyricsTimeMath.safeMs(fromSeconds: $0.doubleValue)
+                    : LyricsTimeMath.safeMs(fromMilliseconds: $0.doubleValue)
+            }
 
             if let parsedWords, !parsedWords.isEmpty {
                 let s = explicitStart ?? parsedWords[0].startMs
@@ -530,18 +587,23 @@ public struct LrcMuxLyricsProvider: LyricsProvider {
     private static func parseWords(
         _ array: [[String: Any]]?,
         lineText: String,
-        toMs: Double
+        inSeconds: Bool
     ) -> [LyricsWord]? {
         guard let array, !array.isEmpty else { return nil }
         var raw: [(text: String, startMs: Int64, endMs: Int64)] = []
         for item in array {
             guard let text = item["text"] as? String, !text.isEmpty,
                   let s = (item["start"] as? NSNumber)?.doubleValue,
-                  let e = (item["end"] as? NSNumber)?.doubleValue else {
+                  let e = (item["end"] as? NSNumber)?.doubleValue,
+                  let startMs = inSeconds
+                    ? LyricsTimeMath.safeMs(fromSeconds: s)
+                    : LyricsTimeMath.safeMs(fromMilliseconds: s),
+                  let rawEndMs = inSeconds
+                    ? LyricsTimeMath.safeMs(fromSeconds: e)
+                    : LyricsTimeMath.safeMs(fromMilliseconds: e) else {
                 continue
             }
-            let startMs = Int64((s * toMs).rounded())
-            let endMs = max(startMs, Int64((e * toMs).rounded()))
+            let endMs = max(startMs, rawEndMs)
             raw.append((text, startMs, endMs))
         }
         guard !raw.isEmpty else { return nil }
@@ -723,18 +785,47 @@ private func extractSpotifyTrackID(from rawId: String?) -> String? {
 // MARK: - Full Provider Chain Factory
 
 extension LyricsProviderChain {
+    /// Default saved-preference check reading `AppSettings` (`UserDefaultsPreferenceStore`) keys
+    /// under `astral.pref.settings_prefs.lyrics_source_<id>`.
+    public static func defaultSavedPreferenceCheck(
+        providerId: String,
+        userDefaults: UserDefaults = .standard,
+        keyPrefix: String = "astral.pref"
+    ) -> Bool {
+        let storageKey = "\(keyPrefix).settings_prefs.lyrics_source_\(providerId)"
+        if userDefaults.object(forKey: storageKey) != nil {
+            return userDefaults.bool(forKey: storageKey)
+        }
+        return true
+    }
+
     /// Full word-synced-first lyrics provider chain:
-    /// Spicy Lyrics -> AMLL TTML DB -> LRCMux -> Unison -> LRCLIB.
+    /// AMLL TTML DB -> LRCMux -> Unison -> LRCLIB (plus Spicy Lyrics when an API key is configured).
+    /// Respects saved lyrics-source preferences before issuing any network request.
     public static func fullChain(
         httpClient: any LyricsHTTPClient = URLSessionLyricsHTTPClient(),
-        spicyAPIKeyProvider: @escaping @Sendable () -> String? = { nil }
+        spicyAPIKeyProvider: @escaping @Sendable () -> String? = { nil },
+        isProviderEnabled: (@Sendable (String) -> Bool)? = nil
     ) -> LyricsProviderChain {
-        LyricsProviderChain(providers: [
-            SpicyLyricsProvider(httpClient: httpClient, apiKeyProvider: spicyAPIKeyProvider),
-            AMLLLyricsProvider(httpClient: httpClient),
-            LrcMuxLyricsProvider(httpClient: httpClient),
-            UnisonLyricsProvider(httpClient: httpClient),
-            LrcLibLyricsProvider(httpClient: httpClient),
-        ])
+        let enabledCheck: @Sendable (String) -> Bool = { providerId in
+            if providerId == "spicy" {
+                let key = spicyAPIKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !key.isEmpty else { return false }
+            }
+            if let isProviderEnabled {
+                return isProviderEnabled(providerId)
+            }
+            return Self.defaultSavedPreferenceCheck(providerId: providerId)
+        }
+        return LyricsProviderChain(
+            providers: [
+                AMLLLyricsProvider(httpClient: httpClient),
+                LrcMuxLyricsProvider(httpClient: httpClient),
+                UnisonLyricsProvider(httpClient: httpClient),
+                LrcLibLyricsProvider(httpClient: httpClient),
+                SpicyLyricsProvider(httpClient: httpClient, apiKeyProvider: spicyAPIKeyProvider),
+            ],
+            isProviderEnabled: enabledCheck
+        )
     }
 }

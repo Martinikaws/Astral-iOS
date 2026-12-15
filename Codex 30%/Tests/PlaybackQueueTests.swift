@@ -59,8 +59,26 @@ final class PlaybackQueueTests: XCTestCase {
         queue.enqueue(entry("a"))
         queue.enqueue(entry("b"), playNext: true)
         XCTAssertNil(queue.current)
-        let first = try queue.selecting(XCTUnwrap(queue.nextIndex))
+        let first = try queue.selecting(XCTUnwrap(queue.resumeIndex))
         XCTAssertEqual(first.current, entry("b"))
         XCTAssertEqual(first.nextIndex, 1)
+        try queue.remove(at: 0)
+        XCTAssertEqual(queue.resumeIndex, 0)
+        XCTAssertEqual(queue.entries, [entry("a")])
+        try queue.remove(at: 0)
+        XCTAssertNil(queue.resumeIndex)
+    }
+
+    func testIdleQueueOffersFirstSongForPlayWithoutReplacingTheQueue() throws {
+        var queue = AstralPlaybackQueue()
+        queue.enqueue(entry("b"))
+        queue.enqueue(entry("a"))
+        XCTAssertNil(queue.index)
+        XCTAssertNil(queue.current)
+        let playing = try queue.selecting(XCTUnwrap(queue.resumeIndex))
+        XCTAssertEqual(playing.entries, [entry("b"), entry("a")])
+        XCTAssertEqual(playing.nextIndex, 1)
+        XCTAssertEqual(playing.current, entry("b"))
+        XCTAssertEqual(try playing.selecting(1).resumeIndex, 1)
     }
 }

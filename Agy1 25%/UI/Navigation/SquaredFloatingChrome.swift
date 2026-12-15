@@ -126,6 +126,7 @@ struct SquaredFloatingTabBar: View {
 struct SquaredFloatingMiniPlayer: View {
     let track: TrackItem
     let onTapExpand: @MainActor () -> Void
+    let onTapQueue: (@MainActor () -> Void)?
     let onDragChanged: @MainActor (CGFloat) -> Void
     let onDragEnded: @MainActor (CGFloat, CGFloat) -> Void
 
@@ -137,14 +138,18 @@ struct SquaredFloatingMiniPlayer: View {
     init(
         track: TrackItem,
         onTapExpand: @escaping @MainActor () -> Void,
+        onTapQueue: (@MainActor () -> Void)? = nil,
         onDragChanged: @escaping @MainActor (CGFloat) -> Void = { _ in },
         onDragEnded: @escaping @MainActor (CGFloat, CGFloat) -> Void = { _, _ in }
     ) {
         self.track = track
         self.onTapExpand = onTapExpand
+        self.onTapQueue = onTapQueue
         self.onDragChanged = onDragChanged
         self.onDragEnded = onDragEnded
     }
+
+    private var isIdleQueue: Bool { playback.currentTrack == nil }
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
@@ -153,6 +158,7 @@ struct SquaredFloatingMiniPlayer: View {
     }
 
     private var progressFraction: Double {
+        guard !isIdleQueue else { return 0 }
         let total = max(playback.durationSeconds, 1)
         return min(max(playback.currentTimeSeconds / total, 0), 1)
     }
@@ -258,12 +264,16 @@ struct SquaredFloatingMiniPlayer: View {
                         }
                     }
 
-                    Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
-                        .font(.caption)
-                        .foregroundColor(tokens.secondaryText)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        isIdleQueue
+                            ? (playback.queue.count == 1 ? "1 song in queue" : "\(playback.queue.count) songs in queue")
+                            : (playback.isAdPlaying ? "Advertisement" : track.artistName)
+                    )
+                    .font(.caption)
+                    .foregroundColor(tokens.secondaryText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer(minLength: 0)
@@ -273,11 +283,13 @@ struct SquaredFloatingMiniPlayer: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
-            playback.isAdPlaying
-                ? "Advertisement playing"
-                : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")"
+            isIdleQueue
+                ? "Queued: \(track.title), \(playback.queue.count) \(playback.queue.count == 1 ? "song" : "songs") in queue"
+                : (playback.isAdPlaying
+                    ? "Advertisement playing"
+                    : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")")
         )
-        .accessibilityHint("Opens the compact player sheet. Drag up to expand.")
+        .accessibilityHint(isIdleQueue ? "Opens the playback queue" : "Opens the compact player sheet. Drag up to expand.")
     }
 
     @ViewBuilder
@@ -291,7 +303,7 @@ struct SquaredFloatingMiniPlayer: View {
                         .progressViewStyle(.circular)
                         .tint(tokens.primaryText)
                 } else {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: (!isIdleQueue && playback.isPlaying) ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(tokens.primaryText)
                 }
@@ -306,15 +318,29 @@ struct SquaredFloatingMiniPlayer: View {
         .accessibilityLabel(
             playback.isBuffering
                 ? "Buffering"
-                : (playback.isPlaying ? "Pause" : "Play")
+                : ((!isIdleQueue && playback.isPlaying) ? "Pause" : (isIdleQueue ? "Play queue" : "Play"))
         )
         .accessibilityHint(
             playback.isAdPlaying
                 ? "Playback controls are disabled during an ad"
-                : (playback.isPlaying ? "Pauses playback" : "Resumes playback")
+                : ((!isIdleQueue && playback.isPlaying) ? "Pauses playback" : (isIdleQueue ? "Starts playing the queue" : "Resumes playback"))
         )
 
-        if track.isPodcastEpisode {
+        if isIdleQueue {
+            Button {
+                (onTapQueue ?? onTapExpand)()
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Queue")
+            .accessibilityHint("Opens the playback queue")
+        } else if track.isPodcastEpisode {
             Button {
                 playback.skipForward(seconds: 15)
             } label: {
@@ -600,17 +626,29 @@ struct SquaredPlayerOverlayView: View {
 
     private var floatingChromeLayer: some View {
         VStack(spacing: 10) {
-            if let track = playback.currentTrack {
+            if let track = playback.currentTrack ?? playback.queue.first {
+                let isIdleQueue = (playback.currentTrack == nil)
                 SquaredFloatingMiniPlayer(
                     track: track,
                     onTapExpand: {
-                        setStage(.peek)
+                        if isIdleQueue {
+                            isQueuePresented = true
+                        } else {
+                            setStage(.peek)
+                        }
+                    },
+                    onTapQueue: {
+                        isQueuePresented = true
                     },
                     onDragChanged: { translationY in
-                        handleCollapsedDragChanged(translationY)
+                        if !isIdleQueue {
+                            handleCollapsedDragChanged(translationY)
+                        }
                     },
                     onDragEnded: { translationY, predictedEndY in
-                        handleCollapsedDragEnded(translationY, predictedEndY: predictedEndY)
+                        if !isIdleQueue {
+                            handleCollapsedDragEnded(translationY, predictedEndY: predictedEndY)
+                        }
                     }
                 )
             }
@@ -1601,16 +1639,56 @@ struct SquaredPlayerOverlayView: View {
                 .foregroundColor(tokens.secondaryText)
                 .accessibilityHidden(true)
 
-            Text("Nothing Playing")
+            Text(playback.queue.isEmpty ? "Nothing Playing" : "Queue Ready")
                 .font(.title3)
                 .astralTitleStyle(tokens: tokens)
                 .foregroundColor(tokens.primaryText)
                 .accessibilityAddTraits(.isHeader)
 
-            Text("Pick any track from Home, Search, or Library to start listening.")
-                .font(.subheadline)
-                .foregroundColor(tokens.secondaryText)
-                .multilineTextAlignment(.center)
+            Text(
+                playback.queue.isEmpty
+                    ? "Pick any track from Home, Search, or Library to start listening."
+                    : "\(playback.queue.count) \(playback.queue.count == 1 ? "song" : "songs") waiting in your queue."
+            )
+            .font(.subheadline)
+            .foregroundColor(tokens.secondaryText)
+            .multilineTextAlignment(.center)
+
+            if !playback.queue.isEmpty {
+                HStack(spacing: tokens.spacingSmall) {
+                    Button {
+                        playback.togglePlayPause()
+                    } label: {
+                        Label("Play Queue", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(tokens.onAccent)
+                            .padding(.horizontal, tokens.spacingMedium)
+                            .frame(minHeight: 44)
+                            .background(
+                                Capsule().fill(tokens.accent)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        isQueuePresented = true
+                    } label: {
+                        Label("View Queue", systemImage: "list.bullet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(tokens.primaryText)
+                            .padding(.horizontal, tokens.spacingMedium)
+                            .frame(minHeight: 44)
+                            .background(
+                                Capsule().fill(tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+                            )
+                            .overlay(
+                                Capsule().stroke(tokens.hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
 
             Spacer(minLength: 0)
         }

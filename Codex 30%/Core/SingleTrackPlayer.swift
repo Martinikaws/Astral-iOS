@@ -105,7 +105,7 @@ final class SingleTrackPlayer: ObservableObject {
             }
         }
         wantsPlayback = true
-        CoreEventLog.info("playback", "native play uri=\(song.uri) source=\(CoreEventLog.safeURL(url))")
+        CoreEventLog.info("playback", "native play")
         player.play()
         publish()
     }
@@ -201,14 +201,14 @@ final class SingleTrackPlayer: ObservableObject {
     }
 
     func resume() throws {
-        guard let song else { return }
+        guard song != nil else { return }
         guard !interrupted else {
             wantsPlayback = true
             return
         }
         try session.setActive(true)
         wantsPlayback = true
-        CoreEventLog.info("playback", "native resume uri=\(song.uri)")
+        CoreEventLog.info("playback", "native resume")
         player.play()
         publish()
     }

@@ -379,6 +379,152 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(unisonTimeline?.syncType, LyricsSyncType.line)
         XCTAssertEqual(unisonTimeline?.lines.first?.fullText, "Hello from Unison")
     }
+
+    func testMalformedExtremeTimingsDoNotTrap() {
+        XCTAssertEqual(LyricsTTMLParser.parseClockMs("1e20s"), -1)
+        XCTAssertEqual(LyricsTTMLParser.parseClockMs("-5.0s"), -1)
+        XCTAssertEqual(LyricsTTMLParser.parseClockMs("999999999999:00:00"), -1)
+
+        let badLrc = """
+        [offset:-9223372036854775808]
+        [00:05.00]Valid line
+        [999999999999999999:00.00]Overflow line
+        """
+        let lrcTimeline = LyricsParser.parseLRC(badLrc, provider: "Test")
+        XCTAssertEqual(lrcTimeline.lines.count, 1)
+
+        let badYrc = "[9223372036854775800,99999](9223372036854775800,99999,0)Boom"
+        XCTAssertTrue(LyricsParser.parseYRC(badYrc, provider: "NetEase").isEmpty)
+
+        let badKrc = "[9223372036854775800,99999]<99999,99999,0>Boom"
+        XCTAssertTrue(LyricsParser.parseKRC(badKrc, provider: "Kugou").isEmpty)
+
+        let badSpicy = Data(#"{"Type":"Line","Content":[{"Text":"Hi","StartTime":1e20,"EndTime":1e21}]}"#.utf8)
+        _ = SpicyLyricsProvider.parseResponse(data: badSpicy, durationMs: 180_000)
+    }
+
+    func testLrcLibRejectsWrongArtistAndLiveVersion() async throws {
+        let client = MockLyricsHTTPClient { url in
+            if url.path == "/api/get" {
+                let wrongExact = """
+                {"trackName": "Starlight (Live)", "artistName": "Astral", "duration": 180, "syncedLyrics": "[00:01.00]Live crowd"}
+                """
+                return LyricsHTTPResponse(statusCode: 200, body: Data(wrongExact.utf8))
+            }
+            let searchJSON = """
+            [
+              {"trackName": "Starlight", "artistName": "Different Band", "duration": 180, "syncedLyrics": "[00:01.00]Wrong artist"},
+              {"trackName": "Starlight (Live)", "artistName": "Astral", "duration": 180, "syncedLyrics": "[00:01.00]Wrong version"},
+              {"trackName": "Starlight", "artistName": "Astral", "duration": 182, "syncedLyrics": "[00:01.00]Farther match"},
+              {"trackName": "Starlight", "artistName": "Astral", "duration": 180.2, "syncedLyrics": "[00:01.00]Closest studio match"}
+            ]
+            """
+            return LyricsHTTPResponse(statusCode: 200, body: Data(searchJSON.utf8))
+        }
+
+        let provider = LrcLibLyricsProvider(httpClient: client)
+        let query = LyricsTrackQuery(title: "Starlight", artist: "Astral", durationMs: 180_000)
+        let timeline = try await provider.fetchLyrics(for: query)
+        XCTAssertEqual(timeline?.lines.first?.fullText, "Closest studio match")
+    }
+
+    func testProviderChainThrowsOnPartialFailureWithNoLyrics() async {
+        let missProvider = StubLyricsProvider(
+            id: "miss",
+            displayName: "Miss",
+            supportsWordSync: true,
+            handler: { _ in nil }
+        )
+        let failingProvider = StubLyricsProvider(
+            id: "down",
+            displayName: "Down",
+            supportsWordSync: false,
+            handler: { _ in throw LyricsProviderError.providerDown(id: "down", reason: "HTTP 503") }
+        )
+        let chain = LyricsProviderChain(providers: [missProvider, failingProvider])
+        let query = LyricsTrackQuery(title: "Song", artist: "Artist", durationMs: 180_000)
+        do {
+            _ = try await chain.fetchLyrics(for: query)
+            XCTFail("Expected partial outage with no lyrics to throw instead of returning nil")
+        } catch let error as LyricsProviderError {
+            XCTAssertEqual(error, .providerDown(id: "down", reason: "HTTP 503"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testEnhancedLrcAndTtmlPreservePrefixBeforeFirstWordTag() {
+        let elrc = "[00:01.00]Hello <00:02.00>world"
+        let lrcTimeline = LyricsParser.parseLRC(elrc, provider: "Enhanced")
+        XCTAssertEqual(lrcTimeline.lines.first?.fullText, "Hello world")
+
+        let ttml = """
+        <tt xmlns="http://www.w3.org/ns/ttml">
+          <body><div>
+            <p begin="00:01.000" end="00:03.000">Hello <span begin="00:02.000" end="00:03.000">world</span></p>
+          </div></body>
+        </tt>
+        """
+        let ttmlTimeline = LyricsTTMLParser.parse(ttml, provider: "TTML")
+        XCTAssertEqual(ttmlTimeline?.lines.first?.fullText, "Hello world")
+    }
+
+    func testSpicyAndLrcMuxMillisecondScaleHeuristics() {
+        let spicyExplicitMs = """
+        {
+          "Type": "Line",
+          "Content": [
+            {"Text": "Intro", "startMs": 1500, "endMs": 3500}
+          ]
+        }
+        """
+        let spicyTimeline = SpicyLyricsProvider.parseResponse(data: Data(spicyExplicitMs.utf8), durationMs: 180_000)
+        XCTAssertEqual(spicyTimeline?.lines.first?.startMs, 1_500)
+        XCTAssertEqual(spicyTimeline?.lines.first?.endMs, 3_500)
+
+        let lrcMuxWordOnlyMs = """
+        {
+          "lines": [
+            {
+              "text": "Hello world",
+              "words": [
+                {"text": "Hello", "start": 1500, "end": 2200},
+                {"text": "world", "start": 2300, "end": 3500}
+              ]
+            }
+          ]
+        }
+        """
+        let muxQuery = LyricsTrackQuery(title: "Hello", artist: "Artist", durationMs: 180_000)
+        let muxTimeline = LrcMuxLyricsProvider.parseResponse(data: Data(lrcMuxWordOnlyMs.utf8), query: muxQuery)
+        XCTAssertEqual(muxTimeline?.lines.first?.words.first?.startMs, 1_500)
+        XCTAssertEqual(muxTimeline?.lines.first?.words.last?.endMs, 3_500)
+    }
+
+    func testFullChainSkipsUnauthenticatedSpicyAndDisabledProviders() async throws {
+        let lock = NSLock()
+        var requestedHosts: [String] = []
+        let recordingClient = MockLyricsHTTPClient { url in
+            lock.lock()
+            requestedHosts.append(URLComponents(url: url, resolvingAgainstBaseURL: false)?.host ?? "")
+            lock.unlock()
+            return LyricsHTTPResponse(statusCode: 404, body: Data())
+        }
+
+        let chain = LyricsProviderChain.fullChain(
+            httpClient: recordingClient,
+            spicyAPIKeyProvider: { nil },
+            isProviderEnabled: { id in id != "lrcmux" && id != "unison" }
+        )
+        let query = LyricsTrackQuery(trackId: "spotify:track:abc123", title: "Starlight", artist: "Astral", durationMs: 180_000)
+        _ = try await chain.fetchLyrics(for: query)
+
+        XCTAssertFalse(requestedHosts.contains("api.spicylyrics.org"))
+        XCTAssertFalse(requestedHosts.contains("api.lrcmux.dev"))
+        XCTAssertFalse(requestedHosts.contains("unison.boidu.dev"))
+        XCTAssertTrue(requestedHosts.contains("raw.githubusercontent.com"))
+        XCTAssertTrue(requestedHosts.contains("lrclib.net"))
+    }
 }
 
 // MARK: - Test Doubles

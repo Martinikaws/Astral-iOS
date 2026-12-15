@@ -156,6 +156,15 @@ final class LibraryStore: ObservableObject {
 
     /// Invoked whenever Liked Songs pages load so `PlaybackStore` can mark loaded songs as known liked.
     var onLikedTracksLoaded: (@MainActor ([TrackItem]) -> Void)?
+    /// Invoked when a full Liked Songs refresh completes (all pages loaded, `nextOffset == nil`)
+    /// so `PlaybackStore` can clear tracks that were unliked externally.
+    var onLikedTracksCompleteRefresh: (@MainActor (Set<String>) -> Void)?
+
+    private struct LikeMutationRecord {
+        let track: TrackItem
+        let isLiked: Bool
+        let version: Int
+    }
 
     private let registry: CatalogRegistry
     private var core: AstralCoreService?
@@ -164,6 +173,8 @@ final class LibraryStore: ObservableObject {
     private var likedSongsTask: Task<Void, Never>?
     private var collectionRequestTokens: [LibraryFilter: Int] = [:]
     private var likedSongsRequestToken: Int = 0
+    private var likedSongsMutationVersion: Int = 0
+    private var recentLikeMutations: [String: LikeMutationRecord] = [:]
 
     private static let pageSize = 30
     private static let maxConsecutiveEmptyPages = 5
@@ -259,6 +270,8 @@ final class LibraryStore: ObservableObject {
     private func clearFeeds() {
         collectionFeeds = [:]
         likedSongsFeed = LikedSongsFeedState()
+        likedSongsMutationVersion = 0
+        recentLikeMutations.removeAll()
     }
 
     // MARK: - Saved Albums & Playlists Paging
@@ -339,7 +352,8 @@ final class LibraryStore: ObservableObject {
         kind: CatalogCollection.Kind?,
         startingOffset: Int,
         reset: Bool,
-        token: Int
+        token: Int,
+        canRetryInterrupted: Bool = true
     ) async {
         var existingItems = reset ? [] : collectionFeed(for: filter).items
         var seenIDs = Set(existingItems.map(\.id))
@@ -408,10 +422,26 @@ final class LibraryStore: ObservableObject {
             collectionFeeds[filter] = updated
         } catch {
             guard !Task.isCancelled, self.core === core, self.collectionRequestTokens[filter] == token else { return }
+            if error is CancellationError, canRetryInterrupted {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, self.core === core, self.collectionRequestTokens[filter] == token else { return }
+                await fetchCollectionsPages(
+                    core: core,
+                    filter: filter,
+                    kind: kind,
+                    startingOffset: startingOffset,
+                    reset: reset,
+                    token: token,
+                    canRetryInterrupted: false
+                )
+                return
+            }
             var updated = collectionFeed(for: filter)
             updated.isLoadingInitial = false
             updated.isLoadingMore = false
-            if let failure = CoreProviderFailure.from(error) {
+            let resolvedFailure: CoreProviderFailure? = CoreProviderFailure.from(error)
+                ?? (error is CancellationError ? .pageChanged : nil)
+            if let failure = resolvedFailure {
                 if reset {
                     if updated.items.isEmpty {
                         updated.error = failure
@@ -499,8 +529,10 @@ final class LibraryStore: ObservableObject {
         core: AstralCoreService,
         startingOffset: Int,
         reset: Bool,
-        token: Int
+        token: Int,
+        canRetryInterrupted: Bool = true
     ) async {
+        let startMutationVersion = likedSongsMutationVersion
         var existingTracks = reset ? [] : likedSongsFeed.tracks
         var seenIDs = Set(existingTracks.map(\.id))
         var newlyLoadedTracks: [TrackItem] = []
@@ -552,6 +584,40 @@ final class LibraryStore: ObservableObject {
             }
 
             guard !Task.isCancelled, self.core === core, self.likedSongsRequestToken == token else { return }
+
+            // Re-apply any confirmed like/unlike mutations that occurred while this page fetch was in flight.
+            if likedSongsMutationVersion != startMutationVersion {
+                let concurrentMutations = recentLikeMutations.values
+                    .filter { $0.version > startMutationVersion }
+                    .sorted { $0.version < $1.version }
+                for mutation in concurrentMutations {
+                    if mutation.isLiked {
+                        if !existingTracks.contains(where: { $0.id == mutation.track.id }) {
+                            existingTracks.insert(mutation.track, at: 0)
+                            newlyLoadedTracks.append(mutation.track)
+                            if let count = totalCount {
+                                totalCount = count + 1
+                            }
+                            if let next = finalNextOffset {
+                                finalNextOffset = next + 1
+                            }
+                        }
+                    } else {
+                        let beforeCount = existingTracks.count
+                        existingTracks.removeAll { $0.id == mutation.track.id }
+                        newlyLoadedTracks.removeAll { $0.id == mutation.track.id }
+                        if existingTracks.count < beforeCount {
+                            if let count = totalCount {
+                                totalCount = max(0, count - 1)
+                            }
+                            if let next = finalNextOffset {
+                                finalNextOffset = max(0, next - 1)
+                            }
+                        }
+                    }
+                }
+            }
+
             likedSongsFeed.tracks = existingTracks
             likedSongsFeed.totalCount = totalCount
             likedSongsFeed.nextOffset = finalNextOffset
@@ -565,11 +631,28 @@ final class LibraryStore: ObservableObject {
             if !newlyLoadedTracks.isEmpty {
                 onLikedTracksLoaded?(newlyLoadedTracks)
             }
+            if reset && finalNextOffset == nil {
+                onLikedTracksCompleteRefresh?(Set(existingTracks.map(\.id)))
+            }
         } catch {
             guard !Task.isCancelled, self.core === core, self.likedSongsRequestToken == token else { return }
+            if error is CancellationError, canRetryInterrupted {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, self.core === core, self.likedSongsRequestToken == token else { return }
+                await fetchLikedTracksPages(
+                    core: core,
+                    startingOffset: startingOffset,
+                    reset: reset,
+                    token: token,
+                    canRetryInterrupted: false
+                )
+                return
+            }
             likedSongsFeed.isLoadingInitial = false
             likedSongsFeed.isLoadingMore = false
-            if let failure = CoreProviderFailure.from(error) {
+            let resolvedFailure: CoreProviderFailure? = CoreProviderFailure.from(error)
+                ?? (error is CancellationError ? .pageChanged : nil)
+            if let failure = resolvedFailure {
                 if reset {
                     if likedSongsFeed.tracks.isEmpty {
                         likedSongsFeed.error = failure
@@ -586,6 +669,12 @@ final class LibraryStore: ObservableObject {
     /// Synchronizes the loaded Liked Songs page list after a confirmed like/unlike mutation.
     func applyConfirmedTrackLikeChange(track: TrackItem, isLiked: Bool) {
         guard !isMock, canReadLibrary else { return }
+        likedSongsMutationVersion &+= 1
+        recentLikeMutations[track.id] = LikeMutationRecord(
+            track: track,
+            isLiked: isLiked,
+            version: likedSongsMutationVersion
+        )
         if isLiked {
             guard likedSongsFeed.hasLoadedInitial else { return }
             let alreadyPresent = likedSongsFeed.tracks.contains { $0.id == track.id }
@@ -594,12 +683,20 @@ final class LibraryStore: ObservableObject {
                 if let count = likedSongsFeed.totalCount {
                     likedSongsFeed.totalCount = count + 1
                 }
+                if let next = likedSongsFeed.nextOffset {
+                    likedSongsFeed.nextOffset = next + 1
+                }
             }
         } else {
             let previousCount = likedSongsFeed.tracks.count
             likedSongsFeed.tracks.removeAll { $0.id == track.id }
-            if likedSongsFeed.tracks.count < previousCount, let count = likedSongsFeed.totalCount {
-                likedSongsFeed.totalCount = max(0, count - 1)
+            if likedSongsFeed.tracks.count < previousCount {
+                if let count = likedSongsFeed.totalCount {
+                    likedSongsFeed.totalCount = max(0, count - 1)
+                }
+                if let next = likedSongsFeed.nextOffset {
+                    likedSongsFeed.nextOffset = max(0, next - 1)
+                }
             }
         }
     }

@@ -39,6 +39,12 @@ final class SessionStore: ObservableObject {
         case signedIn
     }
 
+    struct RestoreNotice: Equatable {
+        let provider: AccountProvider
+        let message: String
+        let canRetryRestore: Bool
+    }
+
     @Published var authStage: AuthStage = .welcome
     @Published var selectedProvider: AccountProvider = .spotify
     @Published var currentAccount: AccountSummary?
@@ -48,6 +54,8 @@ final class SessionStore: ObservableObject {
     @Published private(set) var signInState: AstralCoreService.SignInState = .idle
     @Published private(set) var isRestoring: Bool = false
     @Published private(set) var isSigningOut: Bool = false
+    /// Sanitized outcome from a failed automatic restore or expired session, shown on Welcome.
+    @Published private(set) var restoreNotice: RestoreNotice?
     /// Tracks whether `ProviderSignInSheetView` is actively presenting `core.signInView`, so
     /// `RootFlowView` only keeps `core.signInView` mounted off-sheet when the sheet is closed.
     @Published var isSignInSheetPresented: Bool = false
@@ -90,8 +98,21 @@ final class SessionStore: ObservableObject {
             return
         }
         isRestoring = true
+        restoreNotice = nil
         AstralDiagnosticsLog.info(.signIn, "UI restoreSessionIfPossible provider=\(provider.rawValue)")
         service.restoreSession()
+    }
+
+    /// Retries automatic session restoration after a transient failure on the Welcome screen.
+    func retryRestoreSession() {
+        guard !isSigningOut, authStage == .welcome else { return }
+        restoreNotice = nil
+        discardCore()
+        restoreSessionIfPossible()
+    }
+
+    func dismissRestoreNotice() {
+        restoreNotice = nil
     }
 
     /// Creates (or reuses) the service for `provider`, starts its interactive sign-in and returns it so the
@@ -104,6 +125,7 @@ final class SessionStore: ObservableObject {
             return nil
         }
         isRestoring = false
+        restoreNotice = nil
         let service: AstralCoreService
         if let existing = core, existing.provider == site {
             service = existing
@@ -119,6 +141,7 @@ final class SessionStore: ObservableObject {
     /// The person chose to stop waiting for the stored session to reconnect.
     func cancelRestore() {
         isRestoring = false
+        restoreNotice = nil
         if authStage != .signedIn {
             discardCore()
         }
@@ -139,6 +162,7 @@ final class SessionStore: ObservableObject {
     func signInOffline() {
         #if DEBUG
         guard !isSigningOut else { return }
+        restoreNotice = nil
         discardCore()
         selectedProvider = .none
         currentAccount = AccountSummary(
@@ -166,6 +190,7 @@ final class SessionStore: ObservableObject {
         AstralDiagnosticsLog.info(.signIn, "UI signOut provider=\(selectedProvider.rawValue)")
         isSigningOut = true
         isSignInSheetPresented = false
+        restoreNotice = nil
         discardCore()
         currentAccount = nil
         authStage = .welcome
@@ -217,21 +242,46 @@ final class SessionStore: ObservableObject {
         switch state {
         case .signedIn:
             isRestoring = false
+            restoreNotice = nil
             currentAccount = Self.accountSummary(for: selectedProvider)
             defaults.set(selectedProvider.rawValue, forKey: Self.lastProviderKey)
             authStage = .signedIn
             AstralDiagnosticsLog.info(.signIn, "UI authStage -> signedIn provider=\(selectedProvider.rawValue)")
         case .needsSignIn:
+            let wasRestoring = isRestoring
             isRestoring = false
             if authStage == .signedIn {
                 // The provider session expired: back to the welcome screen to sign in again.
                 AstralDiagnosticsLog.warning(.signIn, "UI session expired -> welcome provider=\(selectedProvider.rawValue)")
+                restoreNotice = RestoreNotice(
+                    provider: selectedProvider,
+                    message: "Your \(selectedProvider.displayName) session expired. Sign in again to continue.",
+                    canRetryRestore: false
+                )
                 authStage = .welcome
                 currentAccount = nil
                 discardCore()
+            } else if wasRestoring {
+                restoreNotice = RestoreNotice(
+                    provider: selectedProvider,
+                    message: "Your saved \(selectedProvider.displayName) session needs sign-in again.",
+                    canRetryRestore: false
+                )
+                discardCore()
             }
         case .failed:
+            let wasRestoring = isRestoring
             isRestoring = false
+            if wasRestoring {
+                let detail = core?.signInFailure?.uiDisplayMessage
+                    ?? "Could not restore your \(selectedProvider.displayName) session. Check your connection and try again."
+                restoreNotice = RestoreNotice(
+                    provider: selectedProvider,
+                    message: detail,
+                    canRetryRestore: true
+                )
+                discardCore()
+            }
         case .idle, .connecting:
             break
         }

@@ -11,6 +11,7 @@ import Foundation
 public enum OfflineCryptoError: Error, Equatable, Sendable {
     case invalidKeyLength(Int)
     case invalidIVLength(Int)
+    case missingFileKey
     case notEncryptedFile
     case seekOutOfBounds(offset: UInt64, plaintextLength: UInt64)
     case commonCryptoStatus(CCCryptorStatus)
@@ -45,31 +46,59 @@ public final class OfflineCrypto: @unchecked Sendable {
         self.keyAccount = keyAccount
     }
 
-    /// Loads the 32-byte AES-256 file key from `secretStore`, generating and storing a new random
-    /// key on first use.
+    /// Loads the 32-byte AES-256 file key from `secretStore`, generating and atomically storing
+    /// a new random key on first use. Serialized under `lock` and uses create-if-absent so
+    /// concurrent first callers across instances always converge on the exact same winning key.
     public func loadOrCreateFileKey() throws -> Data {
         lock.lock()
+        defer { lock.unlock() }
+
         if let cachedKey {
-            lock.unlock()
             return cachedKey
         }
-        lock.unlock()
 
         if let existing = try secretStore.loadData(account: keyAccount),
            existing.count == Self.keyBytes {
-            lock.lock()
             cachedKey = existing
-            lock.unlock()
             return existing
         }
 
         let fresh = try SecureRandom.bytes(count: Self.keyBytes)
-        try secretStore.saveData(fresh, account: keyAccount)
+        let created = try secretStore.saveDataIfAbsent(fresh, account: keyAccount)
+        if created {
+            cachedKey = fresh
+            return fresh
+        }
 
-        lock.lock()
+        if let winner = try secretStore.loadData(account: keyAccount),
+           winner.count == Self.keyBytes {
+            cachedKey = winner
+            return winner
+        }
+
+        // Existing entry had invalid length; replace it atomically under lock.
+        try secretStore.saveData(fresh, account: keyAccount)
         cachedKey = fresh
-        lock.unlock()
         return fresh
+    }
+
+    /// Loads an existing 32-byte AES-256 file key without creating a new one (for decryption).
+    public func loadExistingFileKey() throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let cachedKey {
+            return cachedKey
+        }
+
+        guard let existing = try secretStore.loadData(account: keyAccount) else {
+            throw OfflineCryptoError.missingFileKey
+        }
+        guard existing.count == Self.keyBytes else {
+            throw OfflineCryptoError.invalidKeyLength(existing.count)
+        }
+        cachedKey = existing
+        return existing
     }
 
     /// Clears the in-memory cached key (the Keychain entry remains intact).
@@ -128,7 +157,7 @@ public final class OfflineCrypto: @unchecked Sendable {
               encrypted.prefix(Self.magic.count) == Self.magic else {
             throw OfflineCryptoError.notEncryptedFile
         }
-        let key = try loadOrCreateFileKey()
+        let key = try loadExistingFileKey()
         let ivStart = encrypted.index(encrypted.startIndex, offsetBy: Self.magic.count)
         let bodyStart = encrypted.index(encrypted.startIndex, offsetBy: Self.headerBytes)
         let iv = Data(encrypted[ivStart..<bodyStart])
@@ -189,7 +218,7 @@ public final class OfflineCrypto: @unchecked Sendable {
         outputURL: URL,
         chunkSize: Int = OfflineCrypto.defaultChunkSize
     ) throws {
-        let key = try loadOrCreateFileKey()
+        let key = try loadExistingFileKey()
         let reader = try FileHandle(forReadingFrom: encryptedURL)
         defer { try? reader.close() }
 
@@ -221,7 +250,7 @@ public final class OfflineCrypto: @unchecked Sendable {
 
     /// Opens a seekable random-access reader for an encrypted offline file.
     public func openReader(fileURL: URL) throws -> OfflineEncryptedFileReader {
-        let key = try loadOrCreateFileKey()
+        let key = try loadExistingFileKey()
         return try OfflineEncryptedFileReader(fileURL: fileURL, key: key)
     }
 

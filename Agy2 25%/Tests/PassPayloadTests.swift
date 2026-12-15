@@ -135,6 +135,7 @@ final class PassPayloadTests: XCTestCase {
                 "settings_prefs": ["look": .string("SQUARED")],
                 "myspoti_prefs": [
                     "SetupDone": .bool(true),
+                    "LoggedIn": .bool(true),
                     "automix_on": .bool(true),
                 ],
                 "SpotiflacSession_1.0": ["session_secret": .string("secret")],
@@ -153,6 +154,8 @@ final class PassPayloadTests: XCTestCase {
         XCTAssertNil(filtered.prefs["SpotiflacSession_1.0"])
         XCTAssertNil(filtered.prefs["RecentItems"])
         XCTAssertNil(filtered.prefs["myspoti_prefs"]?["SetupDone"])
+        XCTAssertNil(filtered.prefs["myspoti_prefs"]?["LoggedIn"])
+        XCTAssertFalse(PassExclusionFilter.isKeySent(suite: "myspoti_prefs", key: "LoggedIn"))
         XCTAssertEqual(filtered.prefs["myspoti_prefs"]?["automix_on"], PassPrefValue.bool(true))
         XCTAssertEqual(filtered.extensionFiles, ["registry.json": "e30="])
         XCTAssertEqual(filtered.cookies, [

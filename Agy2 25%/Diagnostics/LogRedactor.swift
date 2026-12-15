@@ -55,9 +55,9 @@ public enum LogRedactor {
             regex: makeRegex(#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b"#),
             template: "[REDACTED_JWT]"
         ),
-        // JSON string fields holding secrets, tokens, cookies, passwords, or email addresses.
+        // JSON string fields holding secrets, tokens, cookies, provider session cookies, passwords, or email addresses.
         ReplacementRule(
-            regex: makeRegex(#"(?i)"(password|passwd|pwd|passphrase|secret|client_secret|access_token|refresh_token|id_token|auth_token|oauth_token|oauth_token_secret|code_verifier|token|api_key|apikey|cookie|cookies|authorization|proxy-authorization|session_token|csrf_token|private_key|email|e-mail|user_email|account_email)"\s*:\s*"(?:\\.|[^"\\])*""#),
+            regex: makeRegex(#"(?i)"(sp_dc|sp_key|sp_t|sp_landing|sapisid|hsid|ssid|apisid|sid|__secure-3papisid|__secure-1papisid|__secure-3psid|__secure-1psid|login_info|jsessionid|phpsessid|sessionid|session_id|csrftoken|x-auth-token|x-access-token|x-csrf-token|x-api-key|client-token|password|passwd|pwd|passphrase|secret|client_secret|access_token|refresh_token|id_token|auth_token|oauth_token|oauth_token_secret|code_verifier|token|api_key|apikey|cookie|cookies|authorization|proxy-authorization|session_token|csrf_token|private_key|email|e-mail|user_email|account_email)"\s*:\s*"(?:\\.|[^"\\])*""#),
             template: #""$1":"[REDACTED]""#
         ),
         // Key=value / key:value pairs for cookies, passwords, tokens, and authorization values.

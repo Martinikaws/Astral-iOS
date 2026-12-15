@@ -11,29 +11,33 @@ struct MiniPlayerBar: View {
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
 
+    @State private var isQueuePresented: Bool = false
+
     private var progressFraction: Double {
+        guard playback.currentTrack != nil else { return 0 }
         let total = max(playback.durationSeconds, 1)
         return min(max(playback.currentTimeSeconds / total, 0), 1)
     }
 
     var body: some View {
-        if let track = playback.currentTrack {
+        if let displayTrack = playback.currentTrack ?? playback.queue.first {
+            let isIdleQueue = (playback.currentTrack == nil)
             VStack(spacing: 0) {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: lookStore.tokens.spacingSmall) {
-                        trackInfoButton(track: track)
+                        trackInfoButton(track: displayTrack, isIdleQueue: isIdleQueue)
 
                         HStack(spacing: lookStore.tokens.spacingSmall) {
                             Spacer(minLength: 0)
-                            transportButtons(track: track)
+                            transportButtons(track: displayTrack, isIdleQueue: isIdleQueue)
                         }
                     }
                     .padding(.horizontal, lookStore.tokens.spacingSmall)
                     .padding(.vertical, 6)
                 } else {
                     HStack(spacing: lookStore.tokens.spacingSmall) {
-                        trackInfoButton(track: track)
-                        transportButtons(track: track)
+                        trackInfoButton(track: displayTrack, isIdleQueue: isIdleQueue)
+                        transportButtons(track: displayTrack, isIdleQueue: isIdleQueue)
                     }
                     .padding(.leading, lookStore.tokens.spacingSmall)
                     .padding(.trailing, 4)
@@ -50,12 +54,22 @@ struct MiniPlayerBar: View {
             )
             .padding(.horizontal, lookStore.tokens.spacingMedium)
             .padding(.bottom, lookStore.tokens.spacingSmall)
+            .sheet(isPresented: $isQueuePresented) {
+                NowPlayingQueueSheet()
+                    .environmentObject(playback)
+                    .environmentObject(lookStore)
+                    .astralMediumLargeSheetPresentation()
+            }
         }
     }
 
-    private func trackInfoButton(track: TrackItem) -> some View {
+    private func trackInfoButton(track: TrackItem, isIdleQueue: Bool) -> some View {
         Button {
-            router.openNowPlaying()
+            if isIdleQueue {
+                isQueuePresented = true
+            } else {
+                router.openNowPlaying()
+            }
         } label: {
             HStack(spacing: lookStore.tokens.spacingSmall) {
                 AstralArtworkView(
@@ -76,7 +90,7 @@ struct MiniPlayerBar: View {
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                             .multilineTextAlignment(.leading)
 
-                        if playback.isAdPlaying {
+                        if !isIdleQueue && playback.isAdPlaying {
                             Text("Ad")
                                 .font(.caption2.weight(.bold))
                                 .foregroundColor(lookStore.tokens.onAccent)
@@ -89,11 +103,15 @@ struct MiniPlayerBar: View {
                         }
                     }
 
-                    Text(playback.isAdPlaying ? "Advertisement" : track.artistName)
-                        .font(.caption)
-                        .foregroundColor(lookStore.tokens.secondaryText)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .multilineTextAlignment(.leading)
+                    Text(
+                        isIdleQueue
+                            ? (playback.queue.count == 1 ? "1 song in queue" : "\(playback.queue.count) songs in queue")
+                            : (playback.isAdPlaying ? "Advertisement" : track.artistName)
+                    )
+                    .font(.caption)
+                    .foregroundColor(lookStore.tokens.secondaryText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.leading)
                 }
 
                 Spacer(minLength: 0)
@@ -103,15 +121,17 @@ struct MiniPlayerBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
-            playback.isAdPlaying
-                ? "Advertisement playing"
-                : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")"
+            isIdleQueue
+                ? "Queued: \(track.title), \(playback.queue.count) \(playback.queue.count == 1 ? "song" : "songs") in queue"
+                : (playback.isAdPlaying
+                    ? "Advertisement playing"
+                    : "Now playing: \(track.title) by \(track.artistName)\(playback.isBuffering ? ", buffering" : "")")
         )
-        .accessibilityHint("Opens the full player")
+        .accessibilityHint(isIdleQueue ? "Opens the playback queue" : "Opens the full player")
     }
 
     @ViewBuilder
-    private func transportButtons(track: TrackItem) -> some View {
+    private func transportButtons(track: TrackItem, isIdleQueue: Bool) -> some View {
         Button {
             playback.togglePlayPause()
         } label: {
@@ -121,7 +141,7 @@ struct MiniPlayerBar: View {
                         .progressViewStyle(.circular)
                         .tint(lookStore.tokens.primaryText)
                 } else {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: (!isIdleQueue && playback.isPlaying) ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(lookStore.tokens.primaryText)
                 }
@@ -136,15 +156,29 @@ struct MiniPlayerBar: View {
         .accessibilityLabel(
             playback.isBuffering
                 ? "Buffering"
-                : (playback.isPlaying ? "Pause" : "Play")
+                : ((!isIdleQueue && playback.isPlaying) ? "Pause" : (isIdleQueue ? "Play queue" : "Play"))
         )
         .accessibilityHint(
             playback.isAdPlaying
                 ? "Playback controls are disabled during an ad"
-                : (playback.isPlaying ? "Pauses playback" : "Resumes playback")
+                : ((!isIdleQueue && playback.isPlaying) ? "Pauses playback" : (isIdleQueue ? "Starts playing the queue" : "Resumes playback"))
         )
 
-        if track.isPodcastEpisode {
+        if isIdleQueue {
+            Button {
+                isQueuePresented = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(lookStore.tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Queue")
+            .accessibilityHint("Opens the playback queue")
+        } else if track.isPodcastEpisode {
             Button {
                 playback.skipForward(seconds: 15)
             } label: {

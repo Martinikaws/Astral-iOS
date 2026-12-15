@@ -124,6 +124,9 @@ public struct LrcLibLyricsProvider: LyricsProvider {
     private let baseURL: String
 
     private struct Record: Decodable {
+        let trackName: String?
+        let artistName: String?
+        let albumName: String?
         let syncedLyrics: String?
         let plainLyrics: String?
         let instrumental: Bool?
@@ -151,9 +154,11 @@ public struct LrcLibLyricsProvider: LyricsProvider {
         let exactResponse = try await httpClient.get(url: exactURL, headers: [:])
         if exactResponse.statusCode == 200 {
             let record = try decodeRecord(from: exactResponse.body)
-            return timeline(from: record, songDurationMs: query.durationMs)
-        }
-        if exactResponse.statusCode != 404 {
+            if Self.matches(record: record, query: query),
+               let result = timeline(from: record, songDurationMs: query.durationMs) {
+                return result
+            }
+        } else if exactResponse.statusCode != 404 {
             throw LyricsProviderError.providerDown(id: id, reason: "HTTP \(exactResponse.statusCode)")
         }
 
@@ -166,25 +171,74 @@ public struct LrcLibLyricsProvider: LyricsProvider {
             ]
         )
         let searchResponse = try await httpClient.get(url: searchURL, headers: [:])
-        guard searchResponse.statusCode == 200 else {
+        if searchResponse.statusCode == 404 {
             return nil
+        }
+        guard searchResponse.statusCode == 200 else {
+            throw LyricsProviderError.providerDown(id: id, reason: "HTTP \(searchResponse.statusCode)")
         }
 
         let candidates = try decodeRecords(from: searchResponse.body)
-        let matching = candidates.filter { record in
-            guard query.durationMs > 0 else { return true }
-            guard let sec = record.duration else { return false }
-            let candidateMs = Int64((sec * 1000.0).rounded())
-            return abs(candidateMs - query.durationMs) <= Self.maxDurationDeltaMs
-        }
+        let matching = candidates.filter { Self.matches(record: $0, query: query) }
         let ordered = matching.sorted { lhs, rhs in
             let lhsSynced = !(lhs.syncedLyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let rhsSynced = !(rhs.syncedLyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             if lhsSynced != rhsSynced { return lhsSynced }
+            if query.durationMs > 0 {
+                let lhsDelta = Self.durationDeltaMs(for: lhs, targetMs: query.durationMs) ?? Int64.max
+                let rhsDelta = Self.durationDeltaMs(for: rhs, targetMs: query.durationMs) ?? Int64.max
+                if lhsDelta != rhsDelta { return lhsDelta < rhsDelta }
+            }
             return false
         }
         guard let best = ordered.first else { return nil }
         return timeline(from: best, songDurationMs: query.durationMs)
+    }
+
+    private static func durationDeltaMs(for record: Record, targetMs: Int64) -> Int64? {
+        guard let sec = record.duration,
+              let candidateMs = LyricsTimeMath.safeMs(fromSeconds: sec) else {
+            return nil
+        }
+        return abs(candidateMs - targetMs)
+    }
+
+    private static func matches(record: Record, query: LyricsTrackQuery) -> Bool {
+        let candTitle = record.trackName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let candArtist = record.artistName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let candAlbum = record.albumName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        // Reject different versions (live, remix, acoustic, sped up, etc.) when metadata is present.
+        let theirs = [candTitle, candAlbum].filter { !$0.isEmpty }.joined(separator: " ")
+        let ours = [query.title, query.album ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        if !theirs.isEmpty && LyricsVersions.otherVersion(theirs: theirs, ours: ours) {
+            return false
+        }
+
+        // Validate returned song/artist identity whenever the record includes them.
+        if !candTitle.isEmpty || !candArtist.isEmpty {
+            let effectiveTitle = candTitle.isEmpty ? query.title : candTitle
+            let effectiveArtist = candArtist.isEmpty ? query.artist : candArtist
+            let candDurationMs = record.duration.flatMap(LyricsTimeMath.safeMs(fromSeconds:)) ?? 0
+            if !LyricsMatch.sameSong(
+                candidateTitle: effectiveTitle,
+                candidateArtist: effectiveArtist,
+                candidateDurationMs: candDurationMs,
+                title: query.title,
+                artist: query.artist,
+                durationMs: query.durationMs
+            ) {
+                return false
+            }
+        }
+
+        if query.durationMs > 0 {
+            guard let delta = durationDeltaMs(for: record, targetMs: query.durationMs),
+                  delta <= Self.maxDurationDeltaMs else {
+                return false
+            }
+        }
+        return true
     }
 
     private func exactQueryItems(
@@ -267,6 +321,7 @@ public actor LyricsProviderChain {
     private let failuresToRest: Int
     private let restMs: Int64
     private let nowMs: @Sendable () -> Int64
+    private let isProviderEnabled: @Sendable (String) -> Bool
     private var health: [String: HealthState] = [:]
 
     /// Default chain starting with LRCLIB; additional providers (AMLL TTML, LyricsPlus, NetEase,
@@ -283,12 +338,14 @@ public actor LyricsProviderChain {
         providers: [any LyricsProvider],
         failuresToRest: Int = 3,
         restMs: Int64 = 60_000,
-        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        isProviderEnabled: @escaping @Sendable (String) -> Bool = { _ in true }
     ) {
         self.providers = providers
         self.failuresToRest = max(1, failuresToRest)
         self.restMs = max(0, restMs)
         self.nowMs = nowMs
+        self.isProviderEnabled = isProviderEnabled
     }
 
     /// Provider IDs in chain priority order.
@@ -315,7 +372,7 @@ public actor LyricsProviderChain {
         for query: LyricsTrackQuery,
         preferWordSync: Bool = true
     ) async throws -> LyricsTimeline? {
-        let candidates = availableProviders().filter { $0.supports(query: query) }
+        let candidates = availableProviders().filter { isProviderEnabled($0.id) && $0.supports(query: query) }
         guard !candidates.isEmpty else { return nil }
 
         var bestLineSynced: LyricsTimeline?
@@ -364,7 +421,9 @@ public actor LyricsProviderChain {
         if let best = bestLineSynced ?? bestPlain {
             return best
         }
-        if failureCount == candidates.count, let firstError {
+        // Only return `nil` (definitive miss) when every attempted candidate completed without error.
+        // If any provider failed transiently, propagate the error so callers do not cache `.notFound`.
+        if failureCount > 0, let firstError {
             throw firstError
         }
         return nil

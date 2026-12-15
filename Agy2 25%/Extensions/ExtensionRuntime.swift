@@ -616,7 +616,7 @@ public final class ExtensionRuntime: @unchecked Sendable {
 
     private func runWithTimeout(
         budget: ExtensionExecutionBudget,
-        block: @escaping (JSContext) throws -> String?
+        block: @escaping @Sendable (JSContext) throws -> String?
     ) throws -> String? {
         // A host callback running on `queue` that re-enters the runtime would wait on its own serial queue.
         if DispatchQueue.getSpecific(key: queueKey) != nil {

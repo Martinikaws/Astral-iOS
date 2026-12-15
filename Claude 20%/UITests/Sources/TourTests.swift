@@ -45,12 +45,16 @@ final class TourTests: XCTestCase {
     func testSignInScreens() {
         let app = XCUIApplication(bundleIdentifier: bundleID)
         app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App did not reach foreground on launch")
         pause(4)
         shot(app, "welcome")
-        if tap(app, "Spotify") {
+        let openedSpotify = tap(app, "Spotify")
+        XCTAssertTrue(openedSpotify, "Expected Spotify sign-in button on Welcome screen")
+        if openedSpotify {
             pause(10)
             shot(app, "spotify-sign-in-sheet")
-            tap(app, "Cancel")
+            let cancelled = tap(app, "Cancel")
+            XCTAssertTrue(cancelled, "Expected Cancel button on Spotify sign-in sheet")
             pause(2)
         }
         app.terminate()
@@ -60,15 +64,22 @@ final class TourTests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: bundleID)
         app.launchArguments = ["-astralPreview"]
         app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App did not reach foreground in -astralPreview mode")
         pause(5)
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             pause(3)
             let tag = orientation == .portrait ? "portrait" : "landscape"
             shot(app, "\(tag)-home")
-            if tap(app, "Search") { pause(2); shot(app, "\(tag)-search") }
-            if tap(app, "Library") { pause(2); shot(app, "\(tag)-library") }
-            if tap(app, "Home") { pause(2) }
+            let openedSearch = tap(app, "Search")
+            XCTAssertTrue(openedSearch, "Expected Search tab in \(tag) sample-data tour")
+            if openedSearch { pause(2); shot(app, "\(tag)-search") }
+            let openedLibrary = tap(app, "Library")
+            XCTAssertTrue(openedLibrary, "Expected Library tab in \(tag) sample-data tour")
+            if openedLibrary { pause(2); shot(app, "\(tag)-library") }
+            let returnedHome = tap(app, "Home")
+            XCTAssertTrue(returnedHome, "Expected Home tab in \(tag) sample-data tour")
+            if returnedHome { pause(2) }
             if tap(app, "Starlight Drift") {
                 pause(3)
                 shot(app, "\(tag)-after-tap-track")

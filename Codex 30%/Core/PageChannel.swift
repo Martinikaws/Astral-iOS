@@ -40,6 +40,7 @@ final class PageChannel: ObservableObject {
     private var pending: [Int: Pending] = [:]
     var event: (@MainActor ([String: Any]) -> Void)?
     var mediaEnded: (@MainActor (String) -> Void)?
+    var mediaChanged: (@MainActor () -> Void)?
     var bridgeUnavailable: (@MainActor () -> Void)?
 
     func reset() {
@@ -132,6 +133,8 @@ final class PageChannel: ObservableObject {
             if !ready { bridgeUnavailable?() }
         case "ended":
             if ready, let uri = message["uri"] as? String { mediaEnded?(uri) }
+        case "mediaChanged":
+            if ready { mediaChanged?() }
         case "result":
             guard let id = message["id"] as? Int else { return }
             if message["ok"] as? Bool == true {

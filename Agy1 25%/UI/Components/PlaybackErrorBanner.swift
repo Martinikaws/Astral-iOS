@@ -119,10 +119,11 @@ struct LibraryFeedbackBannerView: View {
                 }
 
                 if case .unconfirmed(let track) = feedback.kind {
+                    let isRefreshing = playback.isLikeInProgress(track)
                     Button {
                         playback.refreshLikeStatus(for: track, announceResult: true)
                     } label: {
-                        Text("Refresh Status")
+                        Text(isRefreshing ? "Refreshing…" : "Refresh Status")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(tokens.onAccent)
                             .padding(.horizontal, 12)
@@ -135,6 +136,8 @@ struct LibraryFeedbackBannerView: View {
                             .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isRefreshing)
+                    .opacity(isRefreshing ? 0.6 : 1)
                     .padding(.bottom, 8)
                     .accessibilityLabel("Refresh saved status for \(track.title)")
                     .accessibilityHint("Checks Spotify to confirm whether this track is liked")

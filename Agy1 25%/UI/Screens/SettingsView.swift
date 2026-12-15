@@ -236,11 +236,11 @@ struct SettingsView: View {
 
     private var playbackSection: some View {
         Section {
-            settingsInfoRow(title: "Audio Quality", value: "Lossless / Auto — Core pending")
-            settingsInfoRow(title: "Transitions & AutoMix", value: "Pending Agy2")
-            settingsInfoRow(title: "Equalizer", value: "Pending")
+            settingsInfoRow(title: "Audio Quality", value: "Auto (Coming soon)")
+            settingsInfoRow(title: "Transitions & AutoMix", value: "Coming soon")
+            settingsInfoRow(title: "Equalizer", value: "Coming soon")
         } header: {
-            Text("Playback (Placeholder)")
+            Text("Playback")
                 .foregroundColor(tokens.secondaryText)
         }
     }
@@ -260,8 +260,21 @@ struct SettingsView: View {
     }
 
     private var aboutSection: some View {
-        Section {
-            Text("Astral for iOS (unbuilt)")
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        let versionLabel: String
+        if let shortVersion, !shortVersion.isEmpty {
+            if let buildNumber, !buildNumber.isEmpty {
+                versionLabel = "Astral for iOS \(shortVersion) (\(buildNumber))"
+            } else {
+                versionLabel = "Astral for iOS \(shortVersion)"
+            }
+        } else {
+            versionLabel = "Astral for iOS"
+        }
+
+        return Section {
+            Text(versionLabel)
                 .font(.body)
                 .foregroundColor(tokens.primaryText)
                 .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))

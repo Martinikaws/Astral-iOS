@@ -138,7 +138,7 @@ public enum OfflineAccountClaimResult: Equatable, Sendable {
 /// and per-account parking/claiming (`offline/` and `offline-accounts/<key>/`).
 ///
 /// Thread-safe via `NSLock`; notifies SwiftUI observers on the main thread via `objectWillChange`.
-public final class OfflineTrackStore: ObservableObject {
+public final class OfflineTrackStore: ObservableObject, @unchecked Sendable {
     public let objectWillChange = ObservableObjectPublisher()
 
     private let directories: StorageDirectories
@@ -212,11 +212,12 @@ public final class OfflineTrackStore: ObservableObject {
     // MARK: - File path helpers
 
     public func audioFileURL(for track: OfflineTrack) -> URL {
-        audioDir.appendingPathComponent(track.file)
+        let safeFile = Self.isSafeLeafFileName(track.file) ? track.file : URL(fileURLWithPath: track.file).lastPathComponent
+        return audioDir.appendingPathComponent(safeFile)
     }
 
     public func coverFileURL(for track: OfflineTrack) -> URL? {
-        guard !track.cover.isEmpty else { return nil }
+        guard Self.isSafeLeafFileName(track.cover) else { return nil }
         let url = coverDir.appendingPathComponent(track.cover)
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
@@ -254,14 +255,15 @@ public final class OfflineTrackStore: ObservableObject {
 
             let list = read?.tracks ?? []
             let kept = list.filter { track in
-                fileManager.fileExists(atPath: audioDir.appendingPathComponent(track.file).path)
+                Self.isSafeLeafFileName(track.file)
+                    && fileManager.fileExists(atPath: audioDir.appendingPathComponent(track.file).path)
             }
             for track in kept {
                 tracksMap[track.trackId] = track
             }
 
             let keptAudioNames = Set(kept.map(\.file))
-            let keptCoverNames = Set(kept.map(\.cover).filter { !$0.isEmpty })
+            let keptCoverNames = Set(kept.map(\.cover).filter { Self.isSafeLeafFileName($0) })
             let keptLyricsNames = Set(kept.compactMap { track -> String? in
                 SafeFileStore.isSafeAlphanumericID(track.trackId) ? "\(track.trackId).json" : nil
             })
@@ -283,6 +285,11 @@ public final class OfflineTrackStore: ObservableObject {
                     from: coverDir,
                     keeping: keptCoverNames,
                     into: recoveredDir.appendingPathComponent("covers", isDirectory: true)
+                )
+                keepAsideUnlistedLocked(
+                    from: lyricsDir,
+                    keeping: keptLyricsNames,
+                    into: recoveredDir.appendingPathComponent("lyrics", isDirectory: true)
                 )
                 if let read, read.complete {
                     writeIndexLocked()
@@ -311,8 +318,10 @@ public final class OfflineTrackStore: ObservableObject {
     public func remove(trackId: String) -> OfflineTrack? {
         let removed: OfflineTrack? = lock.withSync {
             guard let track = tracksMap.removeValue(forKey: trackId) else { return nil }
-            try? fileManager.removeItem(at: audioDir.appendingPathComponent(track.file))
-            if !track.cover.isEmpty {
+            if Self.isSafeLeafFileName(track.file) {
+                try? fileManager.removeItem(at: audioDir.appendingPathComponent(track.file))
+            }
+            if Self.isSafeLeafFileName(track.cover) {
                 try? fileManager.removeItem(at: coverDir.appendingPathComponent(track.cover))
             }
             if let lyricsURL = lyricsFileURL(for: trackId) {
@@ -378,14 +387,26 @@ public final class OfflineTrackStore: ObservableObject {
     @discardableResult
     public func parkForSignOut(userId: String?) -> Bool {
         let moved: Bool = lock.withSync {
-            let owner = readOwnerLocked() ?? userId.map(Self.accountFolderKey(forUserId:))
+            let ownerRead = readOwnerStatusLocked()
+            let owner: String?
+            switch ownerRead {
+            case .valid(let existing):
+                owner = existing
+            case .missing:
+                owner = userId.map(Self.accountFolderKey(forUserId:))
+            case .unreadable:
+                owner = "unclaimed-\(Int64(Date().timeIntervalSince1970 * 1000))"
+            }
             guard owner != nil || hasDownloadedFilesLocked() else { return true }
             let key = owner ?? "unclaimed-\(Int64(Date().timeIntervalSince1970 * 1000))"
             let destination = directories.offlineAccountsRoot.appendingPathComponent(key, isDirectory: true)
             return putAsideLocked(from: rootDir, to: destination)
         }
         if moved {
-            lock.withSync { statusMap.removeAll() }
+            lock.withSync {
+                statusMap.removeAll()
+                notAnsweringMap.removeAll()
+            }
             _ = load()
         }
         return moved
@@ -397,12 +418,23 @@ public final class OfflineTrackStore: ObservableObject {
         let key = Self.accountFolderKey(forUserId: userId)
         var switchedAccount = false
         let result: OfflineAccountClaimResult = lock.withSync {
-            let owner = readOwnerLocked()
+            let ownerRead = readOwnerStatusLocked()
+            let owner: String?
+            switch ownerRead {
+            case .valid(let existing):
+                owner = existing
+            case .missing:
+                owner = nil
+            case .unreadable:
+                // Never let another account adopt downloads when the owner marker exists but cannot be read.
+                return .notCleared
+            }
+
             if owner == key {
                 return .ready
             }
             if owner == nil && hasDownloadedFilesLocked() {
-                stampOwnerLocked(key)
+                guard stampOwnerLocked(key) else { return .notCleared }
                 return .ready
             }
 
@@ -430,12 +462,15 @@ public final class OfflineTrackStore: ObservableObject {
             } else {
                 try? fileManager.createDirectory(at: rootDir, withIntermediateDirectories: true)
             }
-            stampOwnerLocked(key)
+            guard stampOwnerLocked(key) else { return .notBroughtBack }
             switchedAccount = true
             return .ready
         }
         if switchedAccount {
-            lock.withSync { statusMap.removeAll() }
+            lock.withSync {
+                statusMap.removeAll()
+                notAnsweringMap.removeAll()
+            }
             _ = load()
         } else if result == .ready && tracks.isEmpty {
             _ = load()
@@ -453,7 +488,9 @@ public final class OfflineTrackStore: ObservableObject {
 
     private func readIndexLocked(at file: URL) -> IndexRead? {
         if !fileManager.fileExists(atPath: file.path) {
-            if file == indexFile && !fileManager.fileExists(atPath: backupFile.path) {
+            if file == indexFile
+                && !fileManager.fileExists(atPath: backupFile.path)
+                && !hasAnyMediaFilesLocked() {
                 return IndexRead(file: file, tracks: [], complete: true)
             }
             return nil
@@ -517,20 +554,62 @@ public final class OfflineTrackStore: ObservableObject {
         }
     }
 
-    private func readOwnerLocked() -> String? {
-        guard let text = try? SafeFileStore.readText(from: ownerFile) else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    private enum OwnerReadStatus {
+        case missing
+        case valid(String)
+        case unreadable
     }
 
-    private func stampOwnerLocked(_ key: String) {
-        try? SafeFileStore.writeTextSafely(key, to: ownerFile, fileManager: fileManager)
+    private func readOwnerStatusLocked() -> OwnerReadStatus {
+        guard fileManager.fileExists(atPath: ownerFile.path) else {
+            return .missing
+        }
+        guard let text = try? SafeFileStore.readText(from: ownerFile) else {
+            return .unreadable
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Self.isSafeLeafFileName(trimmed) else {
+            return .unreadable
+        }
+        return .valid(trimmed)
+    }
+
+    @discardableResult
+    private func stampOwnerLocked(_ key: String) -> Bool {
+        do {
+            try SafeFileStore.writeTextSafely(key, to: ownerFile, fileManager: fileManager)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func hasDownloadedFilesLocked() -> Bool {
         if !tracksMap.isEmpty { return true }
         let audioItems = (try? fileManager.contentsOfDirectory(at: audioDir, includingPropertiesForKeys: nil)) ?? []
         return !audioItems.isEmpty
+    }
+
+    private func hasAnyMediaFilesLocked() -> Bool {
+        for dir in [audioDir, coverDir, lyricsDir] {
+            let items = (try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            if !items.isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isSafeLeafFileName(_ name: String) -> Bool {
+        guard !name.isEmpty,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.contains("\0") else {
+            return false
+        }
+        return URL(fileURLWithPath: name).lastPathComponent == name
     }
 
     private func putAsideLocked(from source: URL, to destination: URL) -> Bool {

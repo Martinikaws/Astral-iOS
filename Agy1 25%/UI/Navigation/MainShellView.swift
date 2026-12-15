@@ -16,10 +16,11 @@ struct MainShellView: View {
     @State private var squaredStage: SquaredPlayerStage = .collapsed
 
     private var floatingChromeInsetHeight: CGFloat {
+        let hasMiniPlayer = playback.currentTrack != nil || !playback.queue.isEmpty
         if dynamicTypeSize.isAccessibilitySize {
-            return playback.currentTrack != nil ? 256 : 112
+            return hasMiniPlayer ? 256 : 112
         }
-        return playback.currentTrack != nil ? 144 : 76
+        return hasMiniPlayer ? 144 : 76
     }
 
     private var tabSelectionBinding: Binding<AppTab> {

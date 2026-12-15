@@ -4,6 +4,7 @@
 // and the persistence model of data/LibraryOutbox.kt.
 
 import Combine
+import CryptoKit
 import Foundation
 
 // MARK: - Local Playlists (local_playlists.json)
@@ -97,7 +98,7 @@ public struct LocalPlaylist: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// Persists device-only playlists and local files appended to Spotify playlists (`local_playlists.json`).
-public final class LocalPlaylistsStore: ObservableObject {
+public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
     public let objectWillChange = ObservableObjectPublisher()
 
     private static let schemaVersion = 1
@@ -115,6 +116,7 @@ public final class LocalPlaylistsStore: ObservableObject {
     private var playlistsMap: [String: LocalPlaylist] = [:]
     private var additionsMap: [String: [LocalPlaylistItem]] = [:]
     private var loaded = false
+    private var loadFailed = false
 
     public init(directories: StorageDirectories, fileManager: FileManager = .default) {
         self.fileURL = directories.localPlaylistsFile
@@ -230,13 +232,20 @@ public final class LocalPlaylistsStore: ObservableObject {
 
     private func ensureLoadedLocked() {
         guard !loaded else { return }
-        loaded = true
-        guard fileManager.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL),
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
-              envelope.version == Self.schemaVersion else {
+        guard fileManager.fileExists(atPath: fileURL.path) else {
+            loaded = true
+            loadFailed = false
             return
         }
+        guard let data = try? Data(contentsOf: fileURL),
+              let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+              envelope.version == Self.schemaVersion else {
+            // Preserve the unreadable or newer-schema file; do not allow subsequent edits to overwrite it.
+            loadFailed = true
+            return
+        }
+        loaded = true
+        loadFailed = false
         playlistsMap.removeAll()
         for playlist in envelope.playlists {
             playlistsMap[playlist.id] = playlist
@@ -245,8 +254,9 @@ public final class LocalPlaylistsStore: ObservableObject {
     }
 
     private func mutate(_ change: () -> Void) {
-        lock.withSync {
+        let didMutate: Bool = lock.withSync {
             ensureLoadedLocked()
+            guard loaded && !loadFailed else { return false }
             change()
             let envelope = Envelope(
                 version: Self.schemaVersion,
@@ -254,10 +264,13 @@ public final class LocalPlaylistsStore: ObservableObject {
                 additions: additionsMap
             )
             if let data = try? JSONEncoder().encode(envelope) {
-                try? SafeFileStore.writeDataSafely(data, to: fileURL, fileManager: fileManager)
+                try? SafeFileStore.writeDataSafely(data, to: fileURL, createBackup: true, fileManager: fileManager)
             }
+            return true
         }
-        notifyChange()
+        if didMutate {
+            notifyChange()
+        }
     }
 
     private func notifyChange() {
@@ -477,7 +490,7 @@ public struct TimeListenedSummary: Equatable, Sendable {
 /// On-device listening history (`listen_history.jsonl`), incremental stats cache (`listen_stats.json`),
 /// and per-account parking/claiming (`listen-history/<key>.jsonl`).
 /// Nothing is reported externally.
-public final class ListenHistoryStore {
+public final class ListenHistoryStore: @unchecked Sendable {
     public static let minPlayedMs: Int64 = 30_000
 
     private struct AggItem: Codable {
@@ -581,11 +594,17 @@ public final class ListenHistoryStore {
             return
         }
         lock.withSync {
-            try? SafeFileStore.appendLine(line, to: directories.listenHistoryFile, fileManager: fileManager)
+            // Load or rebuild prior stats BEFORE appending the new listen so missing stats
+            // do not count the newly appended listen twice.
+            var stats = loadOrBuildStatsLocked(timeZone: timeZone)
+            do {
+                try SafeFileStore.appendLine(line, to: directories.listenHistoryFile, fileManager: fileManager)
+            } catch {
+                return
+            }
             if cachedHistory != nil {
                 cachedHistory?.append(listen)
             }
-            var stats = loadOrBuildStatsLocked(timeZone: timeZone)
             stats.add(listen, dateKey: Self.dateKey(forMs: listen.atMs, timeZone: timeZone))
             cachedStats = stats
             saveStatsLocked(stats)
@@ -612,7 +631,9 @@ public final class ListenHistoryStore {
         lock.withSync {
             let owner = readOwnerLocked() ?? accountKey ?? "unclaimed-\(Int64(Date().timeIntervalSince1970 * 1000))"
             if fileManager.fileExists(atPath: directories.listenHistoryFile.path) {
-                moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner))
+                guard moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner)) else {
+                    return
+                }
             }
             try? fileManager.removeItem(at: directories.listenHistoryOwnerFile)
             try? fileManager.removeItem(at: directories.listenStatsFile)
@@ -626,11 +647,15 @@ public final class ListenHistoryStore {
             let owner = readOwnerLocked()
             if owner == accountKey { return }
             if let owner, fileManager.fileExists(atPath: directories.listenHistoryFile.path) {
-                moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner))
+                guard moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner)) else {
+                    return
+                }
             }
             let parked = parkedFile(for: accountKey)
             if fileManager.fileExists(atPath: parked.path) {
-                moveOrAppendLocked(from: parked, to: directories.listenHistoryFile)
+                guard moveOrAppendLocked(from: parked, to: directories.listenHistoryFile) else {
+                    return
+                }
             }
             try? SafeFileStore.writeTextSafely(accountKey, to: directories.listenHistoryOwnerFile, fileManager: fileManager)
             try? fileManager.removeItem(at: directories.listenStatsFile)
@@ -856,13 +881,10 @@ public final class ListenHistoryStore {
     }
 
     private func parkedFile(for key: String) -> URL {
-        let safeKey = String(key.unicodeScalars.map { scalar -> Character in
-            let v = scalar.value
-            let isSafe = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 45 || v == 95
-            return isSafe ? Character(scalar) : "_"
-        })
-        let fileName = safeKey.isEmpty ? "unknown" : safeKey
-        return directories.listenHistoryParkedRoot.appendingPathComponent("\(fileName).jsonl")
+        // Use a collision-free SHA-256 hex digest so keys like "a:b" and "a_b" never collide.
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return directories.listenHistoryParkedRoot.appendingPathComponent("\(hex).jsonl")
     }
 
     private func readOwnerLocked() -> String? {
@@ -871,18 +893,30 @@ public final class ListenHistoryStore {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func moveOrAppendLocked(from source: URL, to destination: URL) {
-        try? fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fileManager.fileExists(atPath: destination.path) {
-            if (try? fileManager.moveItem(at: source, to: destination)) != nil {
-                return
+    /// Moves or appends `source` into `destination`, returning `true` only if `destination`
+    /// committed safely. Never deletes `source` if reading or appending fails.
+    @discardableResult
+    private func moveOrAppendLocked(from source: URL, to destination: URL) -> Bool {
+        do {
+            try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fileManager.fileExists(atPath: destination.path) {
+                do {
+                    try fileManager.moveItem(at: source, to: destination)
+                    return true
+                } catch {
+                    // Fall through to read+append when cross-volume or race created destination.
+                }
             }
+            let text = try SafeFileStore.readText(from: source)
+            if !text.isEmpty {
+                let trimmed = text.hasSuffix("\n") ? String(text.dropLast()) : text
+                try SafeFileStore.appendLine(trimmed, to: destination, fileManager: fileManager)
+            }
+            try fileManager.removeItem(at: source)
+            return true
+        } catch {
+            return false
         }
-        if let text = try? SafeFileStore.readText(from: source), !text.isEmpty {
-            let trimmed = text.hasSuffix("\n") ? String(text.dropLast()) : text
-            try? SafeFileStore.appendLine(trimmed, to: destination, fileManager: fileManager)
-        }
-        try? fileManager.removeItem(at: source)
     }
 
     private func rank(

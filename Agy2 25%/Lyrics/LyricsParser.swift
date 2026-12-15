@@ -104,7 +104,7 @@ public enum LyricsParser {
 
             if let offsetMatch = lrcOffsetTagRegex.firstMatch(in: row, range: fullRange),
                let parsedOffset = Int64(nsRow.substring(with: offsetMatch.range(at: 1))) {
-                offsetMs = parsedOffset
+                offsetMs = min(max(parsedOffset, -LyricsTimeMath.maxTimestampMs), LyricsTimeMath.maxTimestampMs)
                 continue
             }
 
@@ -116,7 +116,7 @@ public enum LyricsParser {
             let body = bodyStart <= nsRow.length ? nsRow.substring(from: bodyStart) : ""
 
             for match in tagMatches {
-                let ts = parseClockMatch(match, in: nsRow)
+                guard let ts = parseClockMatch(match, in: nsRow) else { continue }
                 entries.append(RawEntry(startMs: ts, rawBody: body))
             }
         }
@@ -126,9 +126,9 @@ public enum LyricsParser {
         }
 
         // Apply LRC [offset:] (positive offset means lyrics appear earlier, standard LRC convention:
-        // shifted = max(0, timestamp - offset); keep clamped at 0).
+        // shifted = max(0, timestamp - offset); keep clamped to valid bounds).
         let shifted = entries
-            .map { RawEntry(startMs: max(0, $0.startMs - offsetMs), rawBody: $0.rawBody) }
+            .map { RawEntry(startMs: LyricsTimeMath.clampedSubtract($0.startMs, offsetMs), rawBody: $0.rawBody) }
             .sorted { $0.startMs < $1.startMs }
 
         // Parse each line, collapsing duplicate instrumental breaks.
@@ -143,7 +143,7 @@ public enum LyricsParser {
         intermediate.reserveCapacity(shifted.count)
 
         for entry in shifted {
-            let parsedWords = parseEnhancedWords(in: entry.rawBody, offsetMs: offsetMs)
+            let parsedWords = parseEnhancedWords(in: entry.rawBody, lineStartMs: entry.startMs, offsetMs: offsetMs)
             if let parsedWords, !parsedWords.isEmpty {
                 let text = parsedWords.map(\.text).joined()
                 let isBreak = isBreakText(text)
@@ -239,7 +239,8 @@ public enum LyricsParser {
             let fullRange = NSRange(location: 0, length: nsRow.length)
             guard let head = yrcLineRegex.firstMatch(in: row, range: fullRange),
                   let lineStart = Int64(nsRow.substring(with: head.range(at: 1))),
-                  let lineDuration = Int64(nsRow.substring(with: head.range(at: 2))) else {
+                  let lineDuration = Int64(nsRow.substring(with: head.range(at: 2))),
+                  lineStart >= 0, lineStart <= LyricsTimeMath.maxTimestampMs else {
                 continue
             }
 
@@ -252,7 +253,8 @@ public enum LyricsParser {
 
             for wm in wordMatches {
                 guard let wStart = Int64(nsRow.substring(with: wm.range(at: 1))),
-                      let wDur = Int64(nsRow.substring(with: wm.range(at: 2))) else {
+                      let wDur = Int64(nsRow.substring(with: wm.range(at: 2))),
+                      wStart >= 0, wStart <= LyricsTimeMath.maxTimestampMs else {
                     continue
                 }
                 let rawText = nsRow.substring(with: wm.range(at: 3))
@@ -263,10 +265,11 @@ public enum LyricsParser {
                 }
                 let startsWithSpace = rawText.first?.isWhitespace == true
                 let isPartOfWord = !words.isEmpty && !previousEndedWithSpace && !startsWithSpace
+                let wEnd = LyricsTimeMath.clampedAdd(wStart, max(0, wDur))
                 words.append(LyricsWord(
                     text: trimmed,
                     startMs: wStart,
-                    endMs: wStart + max(0, wDur),
+                    endMs: wEnd,
                     isPartOfWord: isPartOfWord
                 ))
                 previousEndedWithSpace = rawText.last?.isWhitespace == true
@@ -276,7 +279,7 @@ public enum LyricsParser {
             let joined = LyricsLine(words: words, startMs: lineStart).fullText
             if joined.isEmpty || joined.contains(" : ") { continue }
 
-            let lineEnd = max(lineStart + max(0, lineDuration), words.last?.endMs ?? lineStart)
+            let lineEnd = max(LyricsTimeMath.clampedAdd(lineStart, max(0, lineDuration)), words.last?.endMs ?? lineStart)
             lines.append(LyricsLine(
                 words: words,
                 startMs: lineStart,
@@ -306,7 +309,8 @@ public enum LyricsParser {
             let fullRange = NSRange(location: 0, length: nsRow.length)
             guard let head = krcLineRegex.firstMatch(in: row, range: fullRange),
                   let lineStart = Int64(nsRow.substring(with: head.range(at: 1))),
-                  let lineDuration = Int64(nsRow.substring(with: head.range(at: 2))) else {
+                  let lineDuration = Int64(nsRow.substring(with: head.range(at: 2))),
+                  lineStart >= 0, lineStart <= LyricsTimeMath.maxTimestampMs else {
                 continue
             }
 
@@ -319,7 +323,8 @@ public enum LyricsParser {
 
             for wm in wordMatches {
                 guard let offset = Int64(nsRow.substring(with: wm.range(at: 1))),
-                      let wDur = Int64(nsRow.substring(with: wm.range(at: 2))) else {
+                      let wDur = Int64(nsRow.substring(with: wm.range(at: 2))),
+                      offset >= 0 else {
                     continue
                 }
                 let rawText = nsRow.substring(with: wm.range(at: 3))
@@ -330,11 +335,12 @@ public enum LyricsParser {
                 }
                 let startsWithSpace = rawText.first?.isWhitespace == true
                 let isPartOfWord = !words.isEmpty && !previousEndedWithSpace && !startsWithSpace
-                let wStart = lineStart + offset
+                let wStart = LyricsTimeMath.clampedAdd(lineStart, offset)
+                let wEnd = LyricsTimeMath.clampedAdd(wStart, max(0, wDur))
                 words.append(LyricsWord(
                     text: trimmed,
                     startMs: wStart,
-                    endMs: wStart + max(0, wDur),
+                    endMs: wEnd,
                     isPartOfWord: isPartOfWord
                 ))
                 previousEndedWithSpace = rawText.last?.isWhitespace == true
@@ -344,7 +350,7 @@ public enum LyricsParser {
             let joined = LyricsLine(words: words, startMs: lineStart).fullText
             if joined.isEmpty || joined.contains("：") { continue }
 
-            let lineEnd = max(lineStart + max(0, lineDuration), words.last?.endMs ?? lineStart)
+            let lineEnd = max(LyricsTimeMath.clampedAdd(lineStart, max(0, lineDuration)), words.last?.endMs ?? lineStart)
             lines.append(LyricsLine(
                 words: words,
                 startMs: lineStart,
@@ -393,9 +399,12 @@ public enum LyricsParser {
         )
     }
 
-    private static func parseClockMatch(_ match: NSTextCheckingResult, in nsString: NSString) -> Int64 {
-        let mins = Int64(nsString.substring(with: match.range(at: 1))) ?? 0
-        let secs = Int64(nsString.substring(with: match.range(at: 2))) ?? 0
+    private static func parseClockMatch(_ match: NSTextCheckingResult, in nsString: NSString) -> Int64? {
+        guard let mins = Int64(nsString.substring(with: match.range(at: 1))),
+              let secs = Int64(nsString.substring(with: match.range(at: 2))),
+              mins >= 0, secs >= 0 else {
+            return nil
+        }
         var fracMs: Int64 = 0
         let fracRange = match.range(at: 3)
         if fracRange.location != NSNotFound, fracRange.length > 0 {
@@ -407,12 +416,21 @@ public enum LyricsParser {
             default: fracMs = Int64(String(frac.prefix(3))) ?? 0
             }
         }
-        return mins * 60_000 + secs * 1_000 + fracMs
+        let (minsMs, overflow1) = mins.multipliedReportingOverflow(by: 60_000)
+        let (secsMs, overflow2) = secs.multipliedReportingOverflow(by: 1_000)
+        guard !overflow1, !overflow2 else { return nil }
+        let (sum1, overflow3) = minsMs.addingReportingOverflow(secsMs)
+        let (total, overflow4) = sum1.addingReportingOverflow(fracMs)
+        guard !overflow3, !overflow4, total >= 0, total <= LyricsTimeMath.maxTimestampMs else {
+            return nil
+        }
+        return total
     }
 
     /// Parses Enhanced LRC `<mm:ss.xx>word` spans inside a line body.
+    /// Preserves any nonblank prefix before the first `<mm:ss...>` tag using `lineStartMs`.
     /// Returns `nil` when the line contains no `<mm:ss...>` inline word tags.
-    private static func parseEnhancedWords(in body: String, offsetMs: Int64) -> [LyricsWord]? {
+    private static func parseEnhancedWords(in body: String, lineStartMs: Int64, offsetMs: Int64) -> [LyricsWord]? {
         let nsBody = body as NSString
         let matches = enhancedWordTagRegex.matches(
             in: body,
@@ -423,13 +441,33 @@ public enum LyricsParser {
         var words: [LyricsWord] = []
         var previousEndedWithSpace = true
 
+        // Preserve any untimed prefix text before the first inline word tag.
+        let firstTagLoc = matches[0].range.location
+        if firstTagLoc > 0,
+           let firstTagRawMs = parseClockMatch(matches[0], in: nsBody) {
+            let rawPrefix = nsBody.substring(with: NSRange(location: 0, length: firstTagLoc))
+            let trimmedPrefix = rawPrefix.trimmingCharacters(in: .whitespaces)
+            if !trimmedPrefix.isEmpty {
+                let firstTagStart = LyricsTimeMath.clampedSubtract(firstTagRawMs, offsetMs)
+                let prefixStart = min(lineStartMs, firstTagStart)
+                words.append(LyricsWord(
+                    text: trimmedPrefix,
+                    startMs: prefixStart,
+                    endMs: max(prefixStart, firstTagStart),
+                    isPartOfWord: false
+                ))
+                previousEndedWithSpace = rawPrefix.last?.isWhitespace == true
+            }
+        }
+
         for i in matches.indices {
             let current = matches[i]
-            let startMs = max(0, parseClockMatch(current, in: nsBody) - offsetMs)
+            guard let rawCurrentMs = parseClockMatch(current, in: nsBody) else { continue }
+            let startMs = LyricsTimeMath.clampedSubtract(rawCurrentMs, offsetMs)
             let textStart = current.range.location + current.range.length
             let textEnd = (i + 1 < matches.count) ? matches[i + 1].range.location : nsBody.length
             let nextTagStartMs: Int64? = (i + 1 < matches.count)
-                ? max(0, parseClockMatch(matches[i + 1], in: nsBody) - offsetMs)
+                ? parseClockMatch(matches[i + 1], in: nsBody).map { LyricsTimeMath.clampedSubtract($0, offsetMs) }
                 : nil
 
             guard textEnd >= textStart else { continue }

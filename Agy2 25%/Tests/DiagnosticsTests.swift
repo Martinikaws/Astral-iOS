@@ -395,4 +395,61 @@ final class DiagnosticsTests: XCTestCase {
             XCTAssertEqual(error as? DiagnosticArchiveError, .disabled)
         }
     }
+
+    func testRedactsProviderCookiesInJSON() {
+        let json = #"{"sp_dc": "secret_sp_dc_value", "sapisid": "secret_sapisid", "status": "ok"}"#
+        let redacted = LogRedactor.redact(json)
+        XCTAssertFalse(redacted.contains("secret_sp_dc_value"))
+        XCTAssertFalse(redacted.contains("secret_sapisid"))
+        XCTAssertTrue(redacted.contains(#""sp_dc":"[REDACTED]""#))
+        XCTAssertTrue(redacted.contains(#""sapisid":"[REDACTED]""#))
+        XCTAssertTrue(redacted.contains(#""status": "ok""#))
+    }
+
+    func testMetricKitOversizedMultibytePayloadStaysValidUTF8AndJSON() throws {
+        let dir = tempRoot.appendingPathComponent("metrickit-oversized", isDirectory: true)
+        let store = MetricKitDiagnosticsStore(directory: dir, maxPayloads: 2, maxPayloadBytes: 1024, isEnabled: true)
+
+        // Multi-byte UTF-8 characters (4 bytes each) crossing the 1024-byte cap.
+        let repeatedEmoji = String(repeating: "🎵", count: 600)
+        let hugePayload = Data("{\"crashDiagnostics\":[{\"note\":\"\(repeatedEmoji)\"}]}".utf8)
+        let savedURL = try XCTUnwrap(store.savePayloadData(hugePayload))
+        let savedData = try Data(contentsOf: savedURL)
+
+        XCTAssertLessThanOrEqual(savedData.count, 1024)
+        XCTAssertNotNil(String(data: savedData, encoding: .utf8))
+        let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: savedData) as? [String: Any])
+        XCTAssertEqual(jsonObject["truncated"] as? Bool, true)
+
+        // Ensure archive staging counts and copies the truncated valid JSON payload cleanly.
+        let stageDir = tempRoot.appendingPathComponent("stage-oversized", isDirectory: true)
+        let snapshot = DiagnosticStateSnapshot(
+            device: DeviceDiagnosticsInfo.current(),
+            signIn: SignInDiagnosticState(
+                authStage: "welcome",
+                provider: "spotify",
+                coreSignInState: "idle",
+                isRestoring: false,
+                isSigningOut: false,
+                isSignInSheetPresented: false
+            ),
+            playback: PlaybackDiagnosticState(
+                mode: "local",
+                isPlaying: false,
+                isBuffering: false,
+                isAdPlaying: false,
+                hasCurrentTrack: false,
+                queueCount: 0,
+                positionSeconds: 0,
+                durationSeconds: 0
+            )
+        )
+        let summary = try DiagnosticArchiveBuilder.populateStagingDirectory(
+            stageDir,
+            snapshot: snapshot,
+            logStore: AppLogStore(fileURL: tempRoot.appendingPathComponent("empty.log"), isEnabled: true),
+            metricKitStore: store
+        )
+        XCTAssertEqual(summary.metricKitPayloadCount, 1)
+    }
 }

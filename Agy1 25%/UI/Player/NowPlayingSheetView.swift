@@ -8,6 +8,7 @@ struct NowPlayingSheetView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
 
@@ -100,7 +101,10 @@ struct NowPlayingSheetView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 PlaybackErrorBanner()
-                LibraryFeedbackBannerView()
+                LibraryFeedbackBannerView(onSignIn: {
+                    router.closeNowPlaying()
+                    session.returnToSignIn()
+                })
             }
         }
         .sheet(isPresented: $isQueuePresented) {
@@ -491,16 +495,56 @@ struct NowPlayingSheetView: View {
                 .foregroundColor(lookStore.tokens.secondaryText)
                 .accessibilityHidden(true)
 
-            Text("Nothing Playing")
+            Text(playback.queue.isEmpty ? "Nothing Playing" : "Queue Ready")
                 .font(.title3)
                 .astralTitleStyle(tokens: lookStore.tokens)
                 .foregroundColor(lookStore.tokens.primaryText)
                 .accessibilityAddTraits(.isHeader)
 
-            Text("Pick any track from Home, Search, or Library to start listening.")
-                .font(.subheadline)
-                .foregroundColor(lookStore.tokens.secondaryText)
-                .multilineTextAlignment(.center)
+            Text(
+                playback.queue.isEmpty
+                    ? "Pick any track from Home, Search, or Library to start listening."
+                    : "\(playback.queue.count) \(playback.queue.count == 1 ? "song" : "songs") waiting in your queue."
+            )
+            .font(.subheadline)
+            .foregroundColor(lookStore.tokens.secondaryText)
+            .multilineTextAlignment(.center)
+
+            if !playback.queue.isEmpty {
+                HStack(spacing: lookStore.tokens.spacingSmall) {
+                    Button {
+                        playback.togglePlayPause()
+                    } label: {
+                        Label("Play Queue", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(lookStore.tokens.onAccent)
+                            .padding(.horizontal, lookStore.tokens.spacingMedium)
+                            .frame(minHeight: 44)
+                            .background(
+                                Capsule().fill(lookStore.tokens.accent)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        isQueuePresented = true
+                    } label: {
+                        Label("View Queue", systemImage: "list.bullet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(lookStore.tokens.primaryText)
+                            .padding(.horizontal, lookStore.tokens.spacingMedium)
+                            .frame(minHeight: 44)
+                            .background(
+                                Capsule().fill(lookStore.tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+                            )
+                            .overlay(
+                                Capsule().stroke(lookStore.tokens.hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
 
             Spacer()
         }

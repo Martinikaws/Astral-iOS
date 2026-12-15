@@ -37,6 +37,11 @@ final class YouTubeMusicSession {
                     duration: seconds(player.getDuration?.())
                 };
             };
+            document.addEventListener("playing", event => {
+                if (document.querySelector("#movie_player")?.contains?.(event.target)) {
+                    post({type: "mediaChanged"});
+                }
+            }, true);
             document.addEventListener("ended", event => {
                 if (!event.target?.ended) return;
                 try {

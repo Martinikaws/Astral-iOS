@@ -493,7 +493,7 @@ final class PlaybackStore: ObservableObject {
 
     func togglePlayPause() {
         if let core {
-            guard currentTrack != nil, !isAdPlaying, !core.isChangingTrack else { return }
+            guard currentTrack != nil || !queue.isEmpty, !isAdPlaying, !core.isChangingTrack else { return }
             runCore { core in try await core.togglePlayPause() }
             return
         }
@@ -690,6 +690,23 @@ final class PlaybackStore: ObservableObject {
         }
     }
 
+    /// Reconciles cached positive memberships after a complete Liked Songs refresh (all pages loaded)
+    /// so tracks removed externally on another client no longer stay marked as liked.
+    func reconcileCompleteLikedTracks(_ likedIDs: Set<String>) {
+        guard isLive else { return }
+        let staleIDs = likedTrackIDs.subtracting(likedIDs)
+        for id in staleIDs {
+            switch trackLikeStates[id] {
+            case .updating, .unconfirmed:
+                continue
+            case .unknown, .checking, .liked, .notLiked, .none:
+                likedTrackIDs.remove(id)
+                likedTrackCache[id] = nil
+                trackLikeStates[id] = .notLiked
+            }
+        }
+    }
+
     /// Reads current provider membership once if unknown (silent on failure).
     func ensureLikeStatusLoaded(for track: TrackItem) {
         guard let core, core.libraryCapabilities.canWriteTrackLikes, !track.isPodcastEpisode else { return }
@@ -707,8 +724,29 @@ final class PlaybackStore: ObservableObject {
     /// from `.libraryChangeUnconfirmed` before offering another write.
     func refreshLikeStatus(for track: TrackItem, announceResult: Bool = true) {
         guard let core, core.libraryCapabilities.canWriteTrackLikes, !track.isPodcastEpisode else { return }
+        if likeTasks[track.id] != nil {
+            switch trackLikeStates[track.id] {
+            case .checking, .updating:
+                return
+            case .unknown, .liked, .notLiked, .unconfirmed, .none:
+                break
+            }
+        }
 
-        let previousStatus = trackLikeStates[track.id] ?? (likedTrackIDs.contains(track.id) ? .liked : .unknown)
+        let previousStatus: TrackLikeStatus
+        switch trackLikeStates[track.id] {
+        case .liked:
+            previousStatus = .liked
+        case .notLiked:
+            previousStatus = .notLiked
+        case .unconfirmed(let attempted):
+            previousStatus = .unconfirmed(attemptedLiked: attempted)
+        case .unknown:
+            previousStatus = .unknown
+        case .checking, .updating, .none:
+            previousStatus = likedTrackIDs.contains(track.id) ? .liked : .unknown
+        }
+
         likeTasks[track.id]?.cancel()
         likeTaskTokens[track.id, default: 0] &+= 1
         let token = likeTaskTokens[track.id, default: 0]
@@ -724,7 +762,7 @@ final class PlaybackStore: ObservableObject {
             do {
                 let isLiked = try await core.isTrackLiked(track.id)
                 guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
-                self.commitConfirmedLikeState(isLiked, for: track)
+                self.recordObservedLikeState(isLiked, for: track)
                 if announceResult {
                     self.presentLibraryFeedback(
                         LibraryFeedbackBanner(
@@ -787,7 +825,16 @@ final class PlaybackStore: ObservableObject {
             return
         }
 
-        guard !isAdPlaying else { return }
+        if isAdPlaying, currentTrack?.id == track.id {
+            presentLibraryFeedback(
+                LibraryFeedbackBanner(
+                    kind: .error,
+                    message: "Liked Songs cannot be changed while an advertisement is playing."
+                ),
+                autoDismiss: true
+            )
+            return
+        }
         guard core.libraryCapabilities.canWriteTrackLikes else {
             presentLibraryFeedback(
                 LibraryFeedbackBanner(
@@ -824,19 +871,35 @@ final class PlaybackStore: ObservableObject {
 
             var attemptedDesired: Bool = true
             do {
+                let desiredLiked: Bool
                 let currentlyLiked: Bool
                 switch currentStatus {
                 case .liked:
                     currentlyLiked = true
+                    desiredLiked = false
                 case .notLiked:
                     currentlyLiked = false
+                    desiredLiked = true
                 case .unknown, .checking, .updating, .unconfirmed:
+                    // The UI displayed an empty heart ("Add to Liked Songs"). Never invert an Add
+                    // intent into a removal if the track is already saved on the provider.
                     self.trackLikeStates[track.id] = .checking
                     currentlyLiked = try await core.isTrackLiked(track.id)
                     guard !Task.isCancelled, self.core === core, self.likeTaskTokens[track.id] == token else { return }
+                    if currentlyLiked {
+                        self.recordObservedLikeState(true, for: track)
+                        self.presentLibraryFeedback(
+                            LibraryFeedbackBanner(
+                                kind: .confirmed,
+                                message: "\"\(track.title)\" is already in Liked Songs."
+                            ),
+                            autoDismiss: true
+                        )
+                        return
+                    }
+                    desiredLiked = true
                 }
 
-                let desiredLiked = !currentlyLiked
                 attemptedDesired = desiredLiked
                 self.trackLikeStates[track.id] = .updating(
                     targetLiked: desiredLiked,
@@ -897,7 +960,7 @@ final class PlaybackStore: ObservableObject {
         likeTasks[track.id] = task
     }
 
-    private func commitConfirmedLikeState(_ liked: Bool, for track: TrackItem) {
+    private func recordObservedLikeState(_ liked: Bool, for track: TrackItem) {
         trackLikeStates[track.id] = liked ? .liked : .notLiked
         if liked {
             likedTrackIDs.insert(track.id)
@@ -906,6 +969,10 @@ final class PlaybackStore: ObservableObject {
             likedTrackIDs.remove(track.id)
             likedTrackCache[track.id] = nil
         }
+    }
+
+    private func commitConfirmedLikeState(_ liked: Bool, for track: TrackItem) {
+        recordObservedLikeState(liked, for: track)
         onConfirmedTrackLikeChange?(track, liked)
     }
 

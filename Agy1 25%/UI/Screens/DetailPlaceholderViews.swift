@@ -375,13 +375,15 @@ struct CollectionDetailView: View {
                             reloadNonce += 1
                         }
 
-                        DetailTrackListSection(
-                            headerTitle: isPodcastShow ? "Episodes" : "Tracks",
-                            tracks: tracks,
-                            emptyMessage: isPodcastShow
-                                ? "No episodes are available for this show."
-                                : "No tracks were found in this collection."
-                        )
+                        if !tracks.isEmpty || (!isLoading && loadError == nil) {
+                            DetailTrackListSection(
+                                headerTitle: isPodcastShow ? "Episodes" : "Tracks",
+                                tracks: tracks,
+                                emptyMessage: isPodcastShow
+                                    ? "No episodes are available for this show."
+                                    : "No tracks were found in this collection."
+                            )
+                        }
 
                         DetailMockFooter()
                     }
@@ -616,11 +618,13 @@ struct ArtistDetailView: View {
                             reloadNonce += 1
                         }
 
-                        DetailTrackListSection(
-                            headerTitle: "Popular",
-                            tracks: tracks,
-                            emptyMessage: "No songs found for \(name)."
-                        )
+                        if !tracks.isEmpty || (!isLoading && loadError == nil) {
+                            DetailTrackListSection(
+                                headerTitle: "Popular",
+                                tracks: tracks,
+                                emptyMessage: "No songs found for \(name)."
+                            )
+                        }
 
                         DetailMockFooter()
                     }
@@ -754,11 +758,13 @@ struct CategoryDetailView: View {
                             reloadNonce += 1
                         }
 
-                        DetailTrackListSection(
-                            headerTitle: "Featured Tracks",
-                            tracks: tracks,
-                            emptyMessage: "No songs found for this category."
-                        )
+                        if !tracks.isEmpty || (!isLoading && loadError == nil) {
+                            DetailTrackListSection(
+                                headerTitle: "Featured Tracks",
+                                tracks: tracks,
+                                emptyMessage: "No songs found for this category."
+                            )
+                        }
 
                         DetailMockFooter()
                     }
@@ -766,6 +772,10 @@ struct CategoryDetailView: View {
                     .padding(.top, tokens.spacingMedium)
                     .padding(.bottom, tokens.spacingLarge + effectiveBottomClearance)
                 }
+                .tabletCappedWidth(
+                    TabletWindowMetrics.maxPageWidth,
+                    enabled: tabletMetrics.usesTabletPageAdaptations
+                )
             }
             .coordinateSpace(name: "categoryDetailTabletScroll")
         }

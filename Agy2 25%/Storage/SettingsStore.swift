@@ -131,7 +131,7 @@ extension PassPrefValue: Codable {
 // MARK: - Low-Level Key-Value PreferenceStore Protocol
 
 /// Thread-safe suite-scoped key-value persistence backing `AppSettings` and feature modules.
-public protocol PreferenceStore: AnyObject {
+public protocol PreferenceStore: AnyObject, Sendable {
     func bool(forKey key: String, in suite: PreferenceSuite, default defaultValue: Bool) -> Bool
     func setBool(_ value: Bool, forKey key: String, in suite: PreferenceSuite)
 
@@ -229,7 +229,7 @@ public extension PreferenceStore {
 
 /// `PreferenceStore` backed by `UserDefaults`, tracking exact value type tags per suite so
 /// `allValues(in:)` preserves `b`/`i`/`l`/`f`/`s`/`ss` distinctions for `:pass` export.
-public final class UserDefaultsPreferenceStore: PreferenceStore {
+public final class UserDefaultsPreferenceStore: PreferenceStore, @unchecked Sendable {
     private let defaults: UserDefaults
     private let keyPrefix: String
     private let lock = NSLock()
@@ -419,7 +419,7 @@ public final class UserDefaultsPreferenceStore: PreferenceStore {
 // MARK: - In-Memory Implementation (Tests & Previews)
 
 /// Thread-safe in-memory `PreferenceStore` for unit tests and SwiftUI previews.
-public final class InMemoryPreferenceStore: PreferenceStore {
+public final class InMemoryPreferenceStore: PreferenceStore, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [PreferenceSuite: [String: PassPrefValue]] = [:]
 
@@ -843,7 +843,7 @@ public struct RecentSearchItem: Codable, Equatable, Sendable {
 
 /// Typed, reactive settings manager backed by any `PreferenceStore`.
 /// Preserves Android suite and key names for 1:1 cross-device `:pass` compatibility.
-public final class AppSettings: ObservableObject {
+public final class AppSettings: ObservableObject, @unchecked Sendable {
     public let objectWillChange = ObservableObjectPublisher()
 
     public static let maxCrossfadeSeconds = 12

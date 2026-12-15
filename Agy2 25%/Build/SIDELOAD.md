@@ -8,7 +8,7 @@ Astral is distributed as an **unsigned `.ipa`** built by GitHub Actions on macOS
 
 ## Requirements
 
-- An iPhone or iPad running **iOS 16.0 or later** (matches Astral's minimum deployment target).
+- An iPhone or iPad running **iOS 15.0 or later** (matches Astral's minimum deployment target).
 - `Astral-unsigned.ipa` downloaded from the GitHub Actions run artifact (or future release page).
 - A **Windows PC or Mac** and a **USB cable** for the initial install.
 - An **Apple ID** (either a free standard Apple ID or a paid $99/year Apple Developer account).
@@ -17,10 +17,10 @@ Astral is distributed as an **unsigned `.ipa`** built by GitHub Actions on macOS
 
 ---
 
-## One-time iOS 16+ device setup
+## One-time device setup
 
-### 1. Enable Developer Mode (required on iOS 16+)
-iOS 16 and later block sideloaded apps until **Developer Mode** is enabled:
+### 1. Enable Developer Mode (iOS 16+ only — skip on iOS 15)
+iOS 16 and later block sideloaded apps until **Developer Mode** is enabled (iOS 15 does not have this setting):
 1. After sideloading your first app (which reveals the toggle if it is hidden), open **Settings > Privacy & Security**.
 2. Scroll to the bottom and tap **Developer Mode**.
 3. Toggle **Developer Mode** on and restart the device when prompted.
@@ -45,7 +45,7 @@ AltStore installs a companion store app onto your iPhone via **AltServer** on yo
    - Click the AltServer icon in the Windows system tray or macOS menu bar.
    - Choose **Install AltStore > [Your iPhone]**.
    - Sign in with your Apple ID and password when prompted.
-4. Complete **One-time iOS 16+ device setup** above (Trust certificate + enable Developer Mode).
+4. Complete **One-time device setup** above (Trust certificate; on iOS 16+, also enable Developer Mode).
 5. **Install `Astral-unsigned.ipa`**:
    - Transfer `Astral-unsigned.ipa` to your iPhone (e.g., iCloud Drive, Files app, AirDrop, or downloading directly in Safari).
    - Open **AltStore** on your iPhone, go to the **My Apps** tab, and tap **+** in the top-left corner.
@@ -69,7 +69,7 @@ Sideloadly signs and installs the `.ipa` directly from your PC or Mac without ta
    - *(Optional)* Enable Sideloadly's **Automatic Refresh** / Wi-Fi sideloading daemon if you want background re-signing over Wi-Fi (**TODO: verify exact option name in current Sideloadly docs**).
 4. Click **Start** and enter your Apple ID password (and 2FA code if requested).
 5. Wait until Sideloadly reports **Done**.
-6. Complete **One-time iOS 16+ device setup** above (Trust certificate + enable Developer Mode).
+6. Complete **One-time device setup** above (Trust certificate; on iOS 16+, also enable Developer Mode).
 7. Launch **Astral** from the Home Screen.
 
 ---
@@ -115,6 +115,6 @@ If you sign Astral with a **free Apple ID ("Personal Team")**, Apple enforces th
 ---
 
 ## Unverified items / TODOs
-- **TODO (verify on first build):** Test installing the actual GitHub Actions `Astral-unsigned.ipa` artifact on iDroid (per Decisions) and then on a physical iPhone running iOS 16+.
+- **TODO (verify on first build):** Test installing the actual GitHub Actions `Astral-unsigned.ipa` artifact on iDroid (per Decisions) and then on a physical iPhone running iOS 15.0+.
 - **TODO (verify in current docs):** Check current AltServer / Sideloadly Windows prerequisites (standalone iTunes/iCloud vs Apple Devices) and macOS pairing steps at release time.
 - **TODO (verify on device):** Confirm `KeychainSecretStore` items and `WKWebsiteDataStore.default()` login cookies persist across a 7-day re-sign with both AltStore and Sideloadly.

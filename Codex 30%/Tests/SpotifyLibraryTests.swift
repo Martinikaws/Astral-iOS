@@ -113,6 +113,58 @@ final class SpotifyLibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testReadErrorsAfterAcknowledgementRequireReconciliation() async {
+        for failure in [CatalogFailure.http(429), .forbidden, .provider, .malformed] {
+            var methods: [String] = []
+            do {
+                try await SpotifyWebSession.writeTrackLike(false, uri: uri, request: { method, _ in
+                    methods.append(method)
+                    if method == "library.remove" { return true }
+                    if failure == .malformed { return [] as [Bool] }
+                    throw failure
+                }, wait: { XCTFail("An inconclusive read must stop verification") })
+                XCTFail("A change cannot be confirmed after a failed read")
+            } catch {
+                XCTAssertEqual(CoreProviderFailure.from(error), .libraryChangeUnconfirmed)
+            }
+            XCTAssertEqual(methods, ["library.remove", "library.contains"])
+        }
+    }
+
+    @MainActor
+    func testCancellationAfterAcknowledgementDoesNotReplayOrConfirm() async {
+        let task = Task { @MainActor in
+            var methods: [String] = []
+            do {
+                try await SpotifyWebSession.writeTrackLike(true, uri: self.uri, request: { method, _ in
+                    methods.append(method)
+                    if method == "library.add" { return true }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    throw CancellationError()
+                })
+                XCTFail("Cancelled membership check must not confirm")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+            XCTAssertEqual(methods, ["library.add", "library.contains"])
+        }
+        await task.value
+    }
+
+    @MainActor
+    func testExpiredSessionDuringConfirmationStillRequiresSignIn() async {
+        do {
+            try await SpotifyWebSession.writeTrackLike(true, uri: uri, request: { method, _ in
+                if method == "library.add" { return true }
+                throw CatalogFailure.expiredSession
+            })
+            XCTFail("An expired account cannot confirm a write")
+        } catch {
+            XCTAssertEqual(CoreProviderFailure.from(error), .signInRequired)
+        }
+    }
+
+    @MainActor
     func testUnconfirmedWriteStopsAfterBoundedMembershipReads() async throws {
         var methods: [String] = []
         do {

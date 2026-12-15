@@ -30,6 +30,7 @@ final class EqualizerAndAudioEffectsTests: XCTestCase {
         XCTAssertEqual(EqCodec.decodePresets(encodedPresets), [userPreset])
     }
 
+    @MainActor
     func testEqualizerPrefPerRoutePersistenceAndLegacyFallback() {
         let store = InMemoryPreferenceStore()
         store.setBool(true, forKey: "enabled", in: .equalizerPrefs)
@@ -55,6 +56,7 @@ final class EqualizerAndAudioEffectsTests: XCTestCase {
         XCTAssertEqual(reloaded.outputNames["bt:WH1000XM5"], "WH-1000XM5")
     }
 
+    @MainActor
     func testAudioEffectsPrefSnappingPresetsAndMalformedEntryRecovery() {
         let store = InMemoryPreferenceStore()
         // Include one malformed element and one valid Android preset (omitting optional karaoke/builtIn).

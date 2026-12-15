@@ -95,9 +95,32 @@ final class SpotifyWebSession {
         return try CatalogRead.spotifyCollections(answer, kind: kind)
     }
 
-    /// Fetch songs by collection URI. Offsets count provider rows, including items
-    /// the song mapper skips, such as episodes and local tracks.
+    /// The detail screen counts and plays the returned array as a whole.
+    /// Keep every occurrence and advance by raw rows, even on an all-skipped page.
     func browse(uri: String, offset: Int = 0, limit: Int = 30) async throws -> [CatalogSong] {
+        let scope = page.requestScope
+        return try await Self.collectionSongs(startingAt: offset) { position in
+            try self.page.checkRequestScope(scope)
+            return try await self.browsePage(uri: uri, offset: position, limit: limit)
+        }
+    }
+
+    static func collectionSongs(startingAt offset: Int,
+                                fetch: @MainActor (Int) async throws -> LibraryPage<CatalogSong>) async throws -> [CatalogSong] {
+        var songs: [CatalogSong] = []
+        var position = offset
+        while true {
+            try Task.checkCancellation()
+            let page = try await fetch(position)
+            try Task.checkCancellation()
+            songs.append(contentsOf: page.items)
+            guard let next = page.nextOffset else { return songs }
+            guard next > position else { throw CatalogFailure.malformed }
+            position = next
+        }
+    }
+
+    private func browsePage(uri: String, offset: Int, limit: Int) async throws -> LibraryPage<CatalogSong> {
         let parts = uri.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "spotify",
               SpotifySession.validID(String(parts[2])), offset >= 0, (1...50).contains(limit) else {
@@ -112,7 +135,7 @@ final class SpotifyWebSession {
             let answer = try await catalog("getAlbum",
                 hash: "11c9cad9cb24c4f9e25ef9456f68621cfd6006a90f679e729c1d2f2fd70dfe16",
                 variables: albumVariables)
-            return try CatalogRead.spotifyCollectionRows(answer, playlist: false)
+            return try CatalogRead.spotifyCollectionPage(answer, playlist: false, offset: offset, limit: limit)
         case "playlist":
             var playlistVariables = variables
             playlistVariables["includeEpisodeContentRatingsV2"] = true
@@ -120,7 +143,7 @@ final class SpotifyWebSession {
             let answer = try await catalog("fetchPlaylistContents",
                 hash: "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf",
                 variables: playlistVariables)
-            return try CatalogRead.spotifyCollectionRows(answer, playlist: true)
+            return try CatalogRead.spotifyCollectionPage(answer, playlist: true, offset: offset, limit: limit)
         default:
             throw CatalogFailure.malformed
         }
@@ -131,8 +154,7 @@ final class SpotifyWebSession {
         // Android api-spotify/src/main/resources/spotify/gql-ops.json:384.
         let answer = try await catalog("libraryV3",
             hash: "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455",
-            variables: CatalogRead.spotifyLibraryVariables(kind: kind, offset: offset, limit: limit),
-            allowPartial: false)
+            variables: CatalogRead.spotifyLibraryVariables(kind: kind, offset: offset, limit: limit))
         return try CatalogRead.spotifyLibraryCollections(answer, kind: kind, offset: offset, limit: limit)
     }
 
@@ -140,7 +162,7 @@ final class SpotifyWebSession {
         // Android api-spotify/src/main/resources/spotify/gql-ops.json:252.
         let answer = try await catalog("fetchLibraryTracks",
             hash: "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240",
-            variables: ["offset": offset, "limit": limit], allowPartial: false)
+            variables: ["offset": offset, "limit": limit])
         return try CatalogRead.spotifyLikedTracks(answer, offset: offset, limit: limit)
     }
 
@@ -207,19 +229,26 @@ final class SpotifyWebSession {
         do {
             let acknowledgement = try await request(liked ? "library.add" : "library.remove", ["uri": uri])
             guard acknowledgement as? Bool == true else { throw CatalogFailure.provider }
+        } catch PageChannel.Failure.timeout {
+            throw CoreProviderFailure.libraryChangeUnconfirmed
+        }
+
+        // After acknowledgement a failed read cannot establish the old membership.
+        // Never invite a second write until a fresh membership check succeeds.
+        do {
             for attempt in 0..<4 {
                 if attempt > 0 { try await wait() }
                 try Task.checkCancellation()
                 if try await trackLiked(uri, request: request) == liked { return }
             }
-        } catch PageChannel.Failure.timeout {
-            throw CoreProviderFailure.libraryChangeUnconfirmed
+        } catch {
+            try Task.checkCancellation()
+            if CoreProviderFailure.from(error) == .signInRequired { throw error }
         }
         throw CoreProviderFailure.libraryChangeUnconfirmed
     }
 
-    private func catalog(_ name: String, hash: String, variables: [String: Any],
-                         allowPartial: Bool = true) async throws -> CatalogRead.Object {
+    private func catalog(_ name: String, hash: String, variables: [String: Any]) async throws -> CatalogRead.Object {
         try await read {
             let generation = try await self.authenticatedGeneration()
             guard self.page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
@@ -227,7 +256,7 @@ final class SpotifyWebSession {
                 "name": name, "hash": hash, "variables": variables
             ])
             guard let object = value as? CatalogRead.Object else { throw CatalogFailure.malformed }
-            return try CatalogRead.checked(object, allowPartial: allowPartial)
+            return try CatalogRead.checked(object, allowPartial: false)
         }
     }
 
@@ -427,6 +456,7 @@ final class SpotifyWebSession {
             const endedMedia = new WeakSet();
             const playingURIs = new WeakMap();
             document.addEventListener("playing", event => {
+                post({type: "mediaChanged"});
                 try {
                     endedMedia.delete(event.target);
                     const current = commands.state();

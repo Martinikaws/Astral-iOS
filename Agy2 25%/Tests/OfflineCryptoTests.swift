@@ -82,4 +82,33 @@ final class OfflineCryptoTests: XCTestCase {
             XCTAssertEqual(slice, payload.subdata(in: offset..<expectedEnd))
         }
     }
+
+    func testConcurrentFirstKeyCreationConvergesAndDecryptRequiresExistingKey() throws {
+        let sharedSecrets = InMemorySecretStore()
+        let lock = NSLock()
+        var keys: [Data] = []
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            let instance = OfflineCrypto(secretStore: sharedSecrets)
+            if let key = try? instance.loadOrCreateFileKey() {
+                lock.lock()
+                keys.append(key)
+                lock.unlock()
+            }
+        }
+        XCTAssertEqual(keys.count, 8)
+        let first = try XCTUnwrap(keys.first)
+        for key in keys {
+            XCTAssertEqual(key, first)
+        }
+
+        // Decrypting with no key present must throw `.missingFileKey` rather than generating a new key.
+        let emptySecrets = InMemorySecretStore()
+        let freshCrypto = OfflineCrypto(secretStore: emptySecrets)
+        var fakeEncrypted = OfflineCrypto.magic
+        fakeEncrypted.append(Data(repeating: 0x01, count: OfflineCrypto.ivBytes + 16))
+        XCTAssertThrowsError(try freshCrypto.decryptData(fakeEncrypted)) { error in
+            XCTAssertEqual(error as? OfflineCryptoError, .missingFileKey)
+        }
+        XCTAssertNil(try emptySecrets.loadData(account: OfflineCrypto.defaultKeyAccount))
+    }
 }

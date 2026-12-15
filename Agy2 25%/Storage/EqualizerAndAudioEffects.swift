@@ -351,6 +351,7 @@ public enum EqCodec {
 
 /// Reactive equalizer, playback speed, silence-skip, and spatial-width settings model
 /// persisting to Android-compatible `equalizer_prefs` keys.
+@MainActor
 public final class EqualizerPref: ObservableObject {
     public static let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     public static let defaultRouteKey = "speaker"
@@ -592,6 +593,7 @@ public struct EffectPreset: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// Callback sink notified whenever live audio effect values change.
+@MainActor
 public protocol AudioEffectsSink: AnyObject {
     func audioEffectsDidChangeSpeed(_ speed: Float)
     func audioEffectsDidChange(speed: Float, pitch: Float, reverb: Float, karaoke: Float)
@@ -599,6 +601,7 @@ public protocol AudioEffectsSink: AnyObject {
 
 /// Reactive audio effects model (speed, pitch, reverb, karaoke, built-in + custom presets)
 /// persisting to Android-compatible `audio_effects` keys with load-before-write semantics.
+@MainActor
 public final class AudioEffectsPref: ObservableObject {
     public static let speedMin: Float = 0.5
     public static let speedMax: Float = 2.0

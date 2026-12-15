@@ -11,6 +11,12 @@ import Foundation
 /// - Diagnostic `.zip` creation and sharing
 /// - All "Send Logs" buttons in Settings, sign-in failure, and playback error UI
 public enum AstralDiagnosticsConfig {
-    /// Set to `false` to turn off the entire diagnostics and "Send logs" feature for release builds.
+    /// Enabled automatically in DEBUG builds or when `ASTRAL_ENABLE_DIAGNOSTICS` is defined
+    /// (for pre-release hardware testing). Remove `ASTRAL_ENABLE_DIAGNOSTICS` from Release build
+    /// settings in `project.yml` before public distribution.
+    #if DEBUG || ASTRAL_ENABLE_DIAGNOSTICS
     public static let isEnabled: Bool = true
+    #else
+    public static let isEnabled: Bool = false
+    #endif
 }

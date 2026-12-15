@@ -363,30 +363,32 @@ struct HomeView: View {
                 .foregroundColor(tokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button {
-                if catalog.homeError != nil {
-                    Task { await catalog.loadHome(force: true) }
-                } else {
-                    selectedFilter = .all
+            if !catalog.isLoadingHome && (catalog.homeError != nil || selectedFilter != .all) {
+                Button {
+                    if catalog.homeError != nil {
+                        Task { await catalog.loadHome(force: true) }
+                    } else {
+                        selectedFilter = .all
+                    }
+                } label: {
+                    Text(catalog.homeError != nil ? "Try Again" : "Show All Shelves")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.onAccent)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                .fill(tokens.accent)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
                 }
-            } label: {
-                Text(catalog.homeError != nil ? "Try Again" : "Show All Shelves")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(tokens.onAccent)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
-                            .fill(tokens.accent)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel(catalog.homeError != nil ? "Try again" : "Show All Shelves")
+                .accessibilityHint(catalog.homeError != nil ? "Reloads Home" : "Resets the home filter to All")
             }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
-            .accessibilityLabel(catalog.homeError != nil ? "Try again" : "Show All Shelves")
-            .accessibilityHint(catalog.homeError != nil ? "Reloads Home" : "Resets the home filter to All")
         }
         .padding(tokens.spacingMedium)
         .frame(maxWidth: .infinity, alignment: .leading)

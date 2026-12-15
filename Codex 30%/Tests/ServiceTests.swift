@@ -8,6 +8,96 @@ final class ServiceTests: XCTestCase {
         CatalogSong(uri: uri, title: "Test", artists: [], milliseconds: 60_000, playable: playable)
     }
 
+    func testPlaybackLogOmitsTrackIdentifiersAndMediaLocations() throws {
+        let track = song("spotify:track:0123456789012345678901")
+        let file = URL(fileURLWithPath: "/private/recording.m4a")
+        let sources: [URL?] = [nil, file]
+        for source in sources {
+            let queue = try AstralPlaybackQueue([.init(track, authorizedURL: source)])
+            let log = CoreEventLog.playbackStart(provider: "open.spotify.com", queue: queue)
+            let mode = source == nil ? "web" : "native"
+            XCTAssertEqual(log, "[open.spotify.com] playback start mode=\(mode) index=0 count=1")
+        }
+    }
+
+    func testPageLogsOnlyIncludeKnownHosts() throws {
+        let signIn = try XCTUnwrap(URL(string: "https://accounts.google.com/private/path?code=value#token"))
+        XCTAssertEqual(CoreEventLog.safeURL(signIn), "accounts.google.com")
+        XCTAssertEqual(CoreEventLog.safeURL(URL(string: "https://private.example.org/session")), "external")
+        XCTAssertEqual(CoreEventLog.safeURL(URL(fileURLWithPath: "/private/song.m4a")), "local file")
+        XCTAssertEqual(CoreEventLog.safeURL(nil), "none")
+    }
+
+    func testBackgroundRefreshIsBoundedAndRearmedByMediaChanges() {
+        var sync = WebPlaybackSync()
+        XCTAssertFalse(sync.takeRead(inBackground: true))
+        for _ in 0..<2 {
+            sync.requestRefresh()
+            XCTAssertTrue(sync.takeRead(inBackground: true))
+            XCTAssertTrue(sync.takeRead(inBackground: true))
+            XCTAssertTrue(sync.takeRead(inBackground: true))
+            XCTAssertFalse(sync.takeRead(inBackground: true))
+        }
+        XCTAssertTrue(sync.takeRead(inBackground: false))
+    }
+
+    @MainActor
+    func testMediaChangeRequiresReadyCurrentPage() async {
+        let channel = PageChannel()
+        var updates = 0
+        channel.mediaChanged = { updates += 1 }
+        let change = Data(#"{"type":"mediaChanged"}"#.utf8)
+        channel.receive(change, from: 0)
+        channel.receive(Data(#"{"type":"ready"}"#.utf8), from: 0)
+        channel.receive(change, from: 0)
+        channel.reset()
+        channel.receive(Data(#"{"type":"ready"}"#.utf8), from: 1)
+        channel.receive(change, from: 0)
+        XCTAssertEqual(updates, 1)
+        channel.receive(change, from: 1)
+        XCTAssertEqual(updates, 2)
+    }
+
+    func testRouteLossSurvivesOpeningAndLateTransportResult() {
+        var sync = WebPlaybackSync()
+        sync.routeLost()
+        XCTAssertTrue(sync.takeRead(inBackground: true))
+        XCTAssertNil(sync.reconcile(paused: true, buffering: true, ad: false))
+        XCTAssertEqual(sync.reconcile(paused: false, buffering: false, ad: false), .pause)
+        XCTAssertNil(sync.reconcile(paused: true, buffering: false, ad: false))
+        XCTAssertEqual(sync.reconcile(paused: false, buffering: false, ad: false), .pause)
+        sync.userRequestedPlay(true)
+        XCTAssertNil(sync.reconcile(paused: false, buffering: false, ad: false))
+    }
+
+    func testRouteLossDuringAdRequiresStoppingMediaWithoutTrackCommands() {
+        var sync = WebPlaybackSync()
+        XCTAssertNil(sync.reconcile(paused: false, buffering: false, ad: true))
+        sync.routeLost()
+        XCTAssertTrue(sync.stopForAd)
+        XCTAssertEqual(sync.reconcile(paused: false, buffering: false, ad: true), .pause)
+        XCTAssertFalse(WebPlaybackSync().pauseRequired)
+    }
+
+    func testInterruptionResumesOnceOnlyIfStillWantedAndActuallyPaused() {
+        var sync = WebPlaybackSync()
+        sync.beginInterruption()
+        sync.endInterruption(mayResume: true)
+        XCTAssertNil(sync.reconcile(paused: true, buffering: true, ad: false))
+        XCTAssertEqual(sync.reconcile(paused: true, buffering: false, ad: false), .resume)
+        XCTAssertNil(sync.reconcile(paused: true, buffering: false, ad: false))
+        sync.userRequestedPlay(true)
+        sync.beginInterruption()
+        sync.routeLost()
+        sync.endInterruption(mayResume: true)
+        XCTAssertNil(sync.reconcile(paused: true, buffering: false, ad: false))
+        XCTAssertEqual(sync.reconcile(paused: false, buffering: false, ad: false), .pause)
+        sync.userRequestedPlay(true)
+        sync.beginInterruption()
+        sync.endInterruption(mayResume: true)
+        XCTAssertNil(sync.reconcile(paused: false, buffering: false, ad: false))
+    }
+
     @MainActor
     func testInvalidQueueDoesNotStartProviderOrDiscardExistingEntries() async throws {
         let service = AstralCoreService(provider: .spotify)

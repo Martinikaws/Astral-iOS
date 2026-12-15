@@ -241,6 +241,32 @@ Each client logs, per session: date and time, what was done, files touched, what
   - **Verification (static only — uncompiled locally)**: All 3 sequential edit batches reviewed and approved by `reviewer`; re-read every modified section of all 14 modified Swift files and full `README.md`; static scan across all 26 UI Swift files confirmed balanced delimiters across all modified files, 0 iOS 17+-only APIs (all 12 `.onChange(of:)` use single-argument iOS 16 syntax), 0 missing `import Foundation` on Foundation-using files, and 71 unique top-level non-private UI types (0 duplicates). No git commands run; only `Agy1 25%` and this `### Agy1` log section edited.
   - **Files touched**: `Agy1 25%/UI/Components/AstralArtworkView.swift`, `UI/Components/PlaybackErrorBanner.swift`, `UI/Navigation/MainShellView.swift`, `UI/Navigation/SquaredFloatingChrome.swift`, `UI/Player/MiniPlayerBar.swift`, `UI/Player/NowPlayingSheetView.swift`, `UI/Player/PodcastPlayerView.swift`, `UI/Lyrics/WordSyncedLyricsView.swift`, `UI/Screens/HomeView.swift`, `UI/Screens/SearchView.swift`, `UI/Screens/LibraryView.swift`, `UI/Screens/DetailPlaceholderViews.swift`, `UI/Screens/OnboardingView.swift`, `UI/Screens/SettingsView.swift`, `Agy1 25%/README.md`, and this `### Agy1` section of `D:\Projects\Notes\Astral\Astral iOS port.md`.
   - **Blocked / unverified**: No Mac or Swift compiler here — none of the edits above have been compiled locally; verify clean compilation in the next macOS CI build and test VoiceOver, AX1–AX5 Dynamic Type, Reduce Motion, and Reduce Transparency live on iDroid / iPhone.
+- 2026-12-15 16:53 +01:00 **Round 2, Part A — Code review fixes (`Agy1 25%/UI/**`, unbuilt)**:
+  - **What**: Cross-checked all 20 findings from `codex-review.md`, `agy-review.md`, and `agy2-review.md` citing `Agy1 25%/UI/**` (appended to `Cross-check` and `## Agy1` in `Astral-iOS Review.md`). Fixed the phone idle-queue blocker (`codex P1`), all Spotify library/heart state bugs (`codex L1`–`L7` UI/State halves), restore failure presentation (`codex A6`), detail empty-state overlap (`agy I-1`), Now Playing sign-in banner recovery (`agy I-2`), Send Logs mid-transition retry/cleanup (`agy I-3`), and trivial nits (`codex P6`, `agy N-4`, `N-5`, `N-6`). Preserved all public APIs called by other folders and iOS 15.0+ availability.
+  - **Findings list**:
+    - `codex P1` — FIXED — `UI/State/PlaybackStore.swift`, `UI/Player/MiniPlayerBar.swift`, `UI/Navigation/MainShellView.swift`, `UI/Navigation/SquaredFloatingChrome.swift`, `UI/Player/NowPlayingSheetView.swift`
+    - `codex L1` — FIXED — `UI/State/PlaybackStore.swift`
+    - `codex L2` — FIXED — `UI/State/PlaybackStore.swift`
+    - `codex L3` — FIXED — `UI/State/LibraryStore.swift`
+    - `codex L4` — FIXED — `UI/State/LibraryStore.swift`, `UI/State/PlaybackStore.swift`, `UI/App/AstralApp.swift`
+    - `codex L5` — FIXED (UI/State refresh guard & fallback; Core `SpotifyWebSession.swift` half owned by Codex) — `UI/State/PlaybackStore.swift`, `UI/Components/PlaybackErrorBanner.swift`
+    - `codex L6` — FIXED — `UI/State/LibraryStore.swift`
+    - `codex L7` — FIXED — `UI/State/PlaybackStore.swift`
+    - `codex A6` — FIXED — `UI/State/SessionStore.swift`, `UI/Screens/OnboardingView.swift`
+    - `agy I-1` — FIXED — `UI/Screens/DetailPlaceholderViews.swift`
+    - `agy I-2` — FIXED — `UI/Player/NowPlayingSheetView.swift`
+    - `agy I-3` — FIXED — `UI/Components/SendLogsSupport.swift`
+    - `codex P6` — FIXED — `UI/State/AppUpdateChecker.swift`
+    - `agy N-4` — FIXED — `UI/Screens/HomeView.swift`
+    - `agy N-5` — FIXED — `UI/Screens/SettingsView.swift`
+    - `agy N-6` — FIXED — `UI/Screens/DetailPlaceholderViews.swift`
+    - `agy N-7` — WITHDRAWN (IDs already deduplicated in `LibraryStore.swift:504-505,528,591-593`) — `UI/Screens/LikedSongsView.swift`
+    - `codex R2` — DEFERRED (needs `AppSettings` bridging via `Contracts.swift`, outside `Agy1 25%/UI/**`) — `UI/State/SessionStore.swift`, `UI/Theme/AstralLook.swift`
+    - `codex R3` — DEFERRED (non-trivial nit; needs session memory profiling and pinning design) — `UI/State/PlaybackStore.swift`
+    - `agy N-8` — DEFERRED (Look key overlaps `codex R2`; iOS 15 `List` backdrop unverified without iOS 15 hardware) — `UI/Theme/AstralLook.swift`
+  - **Files touched**: `Agy1 25%/UI/State/{PlaybackStore,LibraryStore,SessionStore,AppUpdateChecker}.swift`, `Agy1 25%/UI/Player/{MiniPlayerBar,NowPlayingSheetView}.swift`, `Agy1 25%/UI/Navigation/{MainShellView,SquaredFloatingChrome}.swift`, `Agy1 25%/UI/Components/{PlaybackErrorBanner,SendLogsSupport}.swift`, `Agy1 25%/UI/App/AstralApp.swift`, `Agy1 25%/UI/Screens/{OnboardingView,DetailPlaceholderViews,HomeView,SettingsView}.swift`, `D:\Projects\Notes\Astral\Astral-iOS Review.md`, and this log.
+  - **Unfinished / unverified**: `Agy1 25%` has no SwiftPM test target; all edits are uncompiled locally (delimiter balance checked statically) and nothing has run on a real device or with a real account. Deferred: `codex R2`, `codex R3`, `agy N-8`.
+  - **Next step**: Run macOS CI build + simulator smoke tests once Codex/Agy2 finish their Round 2 Part A fixes, then run the controlled device test plan on an iPhone and iPad with a disposable account.
 
 ### Agy2
 - 2026-12-14 16:30 +01:00 Started Agy2 area mapping (read-only on `base/`). Notes only, unbuilt.
@@ -599,6 +625,22 @@ Each client logs, per session: date and time, what was done, files touched, what
     - New: `Agy2 25%/Diagnostics/{DiagnosticsConfig,LogRedactor,AppLogStore,MetricKitDiagnosticsStore,DiagnosticArchiveBuilder}.swift`, `Agy2 25%/Tests/DiagnosticsTests.swift`, `Agy1 25%/UI/Components/SendLogsSupport.swift`.
     - Edited: `Agy2 25%/Package.swift`, `Agy2 25%/Build/project.yml`, `Codex 30%/Core/{AstralCoreService,ProviderPage,SingleTrackPlayer}.swift`, `Agy1 25%/UI/{App/AstralApp,State/SessionStore,Screens/SettingsView,Screens/ProviderSignInSheetView,Components/PlaybackErrorBanner,Navigation/MainShellView}.swift`, and this `D:\Projects\Notes\Astral\Astral iOS port.md` log.
   - **Next / unverified**: Run macOS CI (`Codex 30%` SwiftPM tests, `Agy2 25%` SwiftPM tests including `DiagnosticsTests`, and `Agy2 25%/Build/project.yml` Debug/Release iOS 15.0 builds) to verify compilation and XCTest execution; on a physical iPhone & iPad, verify "Send Logs" `.zip` export and share sheet from Settings, sign-in failure, and playback error banner, plus Xcode **Debug > Simulate MetricKit Payloads** to confirm `metrickit/*.json` capture and inclusion.
+- 2026-12-15 16:58 +01:00 **Round 2, Part A — Code review fixes & deterministic AutomixTests (unbuilt)**
+  - **What was done**: Cross-checked all 40 findings across `codex-review.md`, `agy-review.md`, and `agy2-review.md` citing files in `Agy2 25%/**`, `Claude 20%/CI`, and `Claude 20%/UITests` (logged in `Astral-iOS Review.md` under `Cross-check`), and fixed every confirmed IMPORTANT and trivial NIT finding plus the intermittent `AutomixTests` simulator SIGSEGV. Added unit tests covering every fixed logic bug without introducing new test frameworks or breaking any public API called by other folders.
+  - **Finding disposition**:
+    - FIXED: `codex Y1`, `Y2`, `Y3`, `Y4`, `Y5` (`agy2 I-7`, `N-3`), `Y6` (`agy2 I-6`), `D2`, `D3` (`agy N-3`, `agy2 N-5`), `D4`, `S1`, `S2`, `S3`, `S4`, `S5` (`agy2 I-8`), `S6` (`agy2 I-9`), `S7` (`agy2 N-2`), `S8`, `S9` (`agy2 I-10`), `R1` (`agy2 I-11`); `agy2 I-1`, `I-2`, `I-3`, `I-5`, `I-12`, `I-13` (UserDefaults test), `N-1` (`agy N-2`), `N-4`; plus `AutomixTests` simulator skip for `AVAudioUnitEQ`/`AUParameter` crash.
+    - DEFERRED: `agy2 I-4` / `agy N-1` (`Agy2 25%/Build/project.yml:40,137` placeholder bundle ID `com.example.astral` — requires human decision on permanent reverse-DNS ID before first sideload); `KeychainSecretStore` live Keychain execution in `agy2 I-13` (requires iOS Simulator/device Keychain entitlements).
+  - **Files touched**:
+    - `Agy2 25%/Lyrics/{LyricsTTMLParser,LyricsParser,LyricsProviderChain,WordSyncedProviders}.swift`
+    - `Agy2 25%/Diagnostics/{DiagnosticsConfig,LogRedactor,MetricKitDiagnosticsStore,DiagnosticArchiveBuilder}.swift`
+    - `Agy2 25%/Storage/{LocalLibraryStore,OfflineTrackStore,OfflineCrypto,KeychainSecretStore,PlaybackCacheStore,EqualizerAndAudioEffects,SettingsStore}.swift`
+    - `Agy2 25%/Pass/PassPayload.swift`, `Agy2 25%/Extensions/ExtensionRuntime.swift`
+    - `Agy2 25%/Build/{project.yml,ios-unsigned-ipa.yml,SIDELOAD.md}`
+    - `Agy2 25%/Tests/{AutomixTests,LyricsTests,DiagnosticsTests,StorageTests,OfflineCryptoTests,PassPayloadTests,EqualizerAndAudioEffectsTests}.swift`
+    - `Claude 20%/CI/ios-tests-and-smoke.yml`, `Claude 20%/UITests/Sources/TourTests.swift`
+    - `D:\Projects\Notes\Astral\Astral-iOS Review.md`, `D:\Projects\Notes\Astral\Astral iOS port.md`
+  - **Unfinished / unverified**: No Mac/Swift compiler locally — all Swift changes and new XCTests are **unbuilt** and await macOS CI (`iOS tests and simulator smoke` and `Build iOS Unsigned IPA`). Permanent reverse-DNS bundle ID (`agy2 I-4` / `agy N-1`) awaits human choice. Nothing has run on a physical device.
+  - **Next step**: Trigger macOS CI (`ios-tests-and-smoke.yml`) to verify `AstralAgy2Checks` (including deterministic `AutomixTests`), `AstralCoreChecks`, `ProviderBridges.test.js`, simulator build, and `TourTests` assertions.
 
 ## Open questions
 - Codex 30% area still to be assigned.

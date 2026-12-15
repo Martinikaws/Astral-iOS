@@ -6,6 +6,15 @@ import XCTest
 @testable import AstralCore
 
 final class CoreTests: XCTestCase {
+    func testTrackDurationInSecondsClampsNegativeInput() {
+        func seconds(_ milliseconds: Int64) -> Int {
+            CatalogSong(uri: "local:test", title: "Test", artists: [],
+                        milliseconds: milliseconds, playable: true).durationSeconds
+        }
+        XCTAssertEqual(seconds(.min), 0)
+        XCTAssertEqual(seconds(1_999), 1)
+    }
+
     func testSearch() throws {
         let data = Data(#"""
         {"data":{"searchV2":{"tracksV2":{"items":[
@@ -38,8 +47,79 @@ final class CoreTests: XCTestCase {
         }}
         """#.utf8)
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? CatalogRead.Object)
-        XCTAssertEqual(try CatalogRead.spotifyCollectionRows(root, playlist: false).map(\.title), ["Album Song"])
-        XCTAssertEqual(try CatalogRead.spotifyCollectionRows(root, playlist: true).map(\.title), ["Playlist Song"])
+        let album = try CatalogRead.spotifyCollectionPage(root, playlist: false, offset: 0, limit: 30)
+        let playlist = try CatalogRead.spotifyCollectionPage(root, playlist: true, offset: 0, limit: 30)
+        XCTAssertEqual(album.items.map(\.title), ["Album Song"])
+        XCTAssertEqual(playlist.items.map(\.title), ["Playlist Song"])
+        XCTAssertNil(album.nextOffset)
+        XCTAssertNil(playlist.nextOffset)
+    }
+
+    @MainActor
+    func testBrowseFollowsRawOffsetsAcrossDuplicatesAndFilteredPages() async throws {
+        let track = ["uri": "spotify:track:0123456789012345678903", "name": "Song"]
+        let row: CatalogRead.Object = ["itemV2": ["data": track]]
+        for playableFirstPage in [true, false] {
+            var offsets: [Int] = []
+            let songs = try await SpotifyWebSession.collectionSongs(startingAt: 0) { offset in
+                offsets.append(offset)
+                let firstRow: CatalogRead.Object = playableFirstPage ? row : [:]
+                let rows = offset == 0 ? Array(repeating: firstRow, count: 30) : [row]
+                let content: CatalogRead.Object = ["totalCount": 31, "items": rows]
+                let response: CatalogRead.Object = ["data": ["playlistV2": ["content": content]]]
+                return try CatalogRead.spotifyCollectionPage(response, playlist: true, offset: offset, limit: 30)
+            }
+            XCTAssertEqual(offsets, [0, 30])
+            XCTAssertEqual(songs.count, playableFirstPage ? 31 : 1)
+            XCTAssertEqual(songs.last?.title, "Song")
+        }
+    }
+
+    @MainActor
+    func testBrowseDoesNotReturnAPartialListOnFailure() async {
+        do {
+            _ = try await SpotifyWebSession.collectionSongs(startingAt: 0) { offset in
+                if offset == 0 { return LibraryPage(items: [], totalCount: 31, nextOffset: 30) }
+                throw CatalogFailure.http(429)
+            }
+            XCTFail("A failed continuation must reach the detail screen")
+        } catch { XCTAssertEqual(CoreProviderFailure.from(error), .rateLimited) }
+    }
+
+    func testBrowseRejectsAnEmptyRawPageBeforeTheAdvertisedEnd() {
+        let content: CatalogRead.Object = ["totalCount": 31, "items": [] as [Any]]
+        let response: CatalogRead.Object = ["data": ["playlistV2": ["content": content]]]
+        XCTAssertThrowsError(try CatalogRead.spotifyCollectionPage(response, playlist: true, offset: 30, limit: 30)) {
+            XCTAssertEqual(CoreProviderFailure.from($0), .invalidResponse)
+        }
+    }
+
+    func testAlbumUsesProviderContinuationWhenAvailable() throws {
+        let tracks: CatalogRead.Object = ["items": [NSNull()], "pagingInfo": ["nextOffset": 30]]
+        let response: CatalogRead.Object = ["data": ["albumUnion": ["tracksV2": tracks]]]
+        let page = try CatalogRead.spotifyCollectionPage(response, playlist: false, offset: 0, limit: 30)
+        XCTAssertTrue(page.items.isEmpty)
+        XCTAssertEqual(page.nextOffset, 30)
+    }
+
+    @MainActor
+    func testCombinedSearchPropagatesFailuresFromEitherSection() async {
+        for failed in [CatalogCollection.Kind.playlist, .album] {
+            var requested: [CatalogCollection.Kind] = []
+            do {
+                _ = try await AstralCoreService.combinedCollections { kind in
+                    requested.append(kind)
+                    if kind == failed {
+                        throw kind == .playlist ? CatalogFailure.http(429) : CatalogFailure.forbidden
+                    }
+                    return [CatalogCollection(kind: kind, uri: "playlist", title: "Playlist")]
+                }
+                XCTFail("A failed section must not appear empty")
+            } catch {
+                XCTAssertEqual(CoreProviderFailure.from(error), failed == .playlist ? .rateLimited : .permissionDenied)
+            }
+            XCTAssertEqual(requested, failed == .playlist ? [.playlist] : [.playlist, .album])
+        }
     }
 
     func testSpotifyCollectionsParseAlbumsAndPlaylists() throws {

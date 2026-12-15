@@ -398,8 +398,17 @@ public enum DiagnosticArchiveBuilder {
                 if let data = try? Data(contentsOf: sourceURL),
                    let text = String(data: data, encoding: .utf8) {
                     let sanitized = LogRedactor.redactDocument(text)
-                    try Data(sanitized.utf8).write(to: targetURL, options: [.atomic])
-                    copiedPayloads += 1
+                    let sanitizedData = Data(sanitized.utf8)
+                    if (try? JSONSerialization.jsonObject(with: sanitizedData)) != nil {
+                        try sanitizedData.write(to: targetURL, options: [.atomic])
+                        copiedPayloads += 1
+                    } else {
+                        let stub = Data(#"{"omitted":true,"reason":"invalid_json"}"#.utf8)
+                        try stub.write(to: targetURL, options: [.atomic])
+                    }
+                } else {
+                    let stub = Data(#"{"omitted":true,"reason":"invalid_utf8"}"#.utf8)
+                    try stub.write(to: targetURL, options: [.atomic])
                 }
             }
         }

@@ -228,12 +228,23 @@ final class AppUpdateStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (bytes, response) = try await session.bytes(for: request)
             guard !Task.isCancelled,
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   http.url?.scheme?.lowercased() == "https" else {
                 return nil
+            }
+            if http.expectedContentLength > Int64(AppUpdateChecker.maxManifestBytes) {
+                return nil
+            }
+            var data = Data()
+            data.reserveCapacity(min(Int(max(http.expectedContentLength, 0)), AppUpdateChecker.maxManifestBytes))
+            for try await byte in bytes {
+                if Task.isCancelled || data.count >= AppUpdateChecker.maxManifestBytes {
+                    return nil
+                }
+                data.append(byte)
             }
             return AppUpdateChecker.evaluateUpdate(
                 data: data,

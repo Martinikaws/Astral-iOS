@@ -93,7 +93,7 @@ public struct CachedTrack: Codable, Equatable, Identifiable, Sendable {
 /// LRU byte-cap eviction and cancellable cooldown purges.
 ///
 /// Thread-safe via `NSLock`; notifies SwiftUI observers on the main thread via `objectWillChange`.
-public final class PlaybackCacheStore: ObservableObject {
+public final class PlaybackCacheStore: ObservableObject, @unchecked Sendable {
     public let objectWillChange = ObservableObjectPublisher()
 
     public static let defaultPurgeCooldownSeconds: TimeInterval = 15.0
@@ -128,6 +128,7 @@ public final class PlaybackCacheStore: ObservableObject {
                 return
             }
             for track in decoded {
+                guard Self.isSafeLeafFileName(track.fileName) else { continue }
                 let fileURL = cacheDir.appendingPathComponent(track.fileName)
                 if fileManager.fileExists(atPath: fileURL.path) {
                     tracksMap[track.trackId] = track
@@ -140,14 +141,16 @@ public final class PlaybackCacheStore: ObservableObject {
     public func isCached(_ trackId: String) -> Bool {
         guard !trackId.isEmpty else { return false }
         return lock.withSync {
-            guard let track = tracksMap[trackId] else { return false }
+            guard let track = tracksMap[trackId],
+                  Self.isSafeLeafFileName(track.fileName) else { return false }
             return fileManager.fileExists(atPath: cacheDir.appendingPathComponent(track.fileName).path)
         }
     }
 
     public func audioFileURL(for trackId: String) -> URL? {
         lock.withSync {
-            guard let track = tracksMap[trackId] else { return nil }
+            guard let track = tracksMap[trackId],
+                  Self.isSafeLeafFileName(track.fileName) else { return nil }
             let url = cacheDir.appendingPathComponent(track.fileName)
             return fileManager.fileExists(atPath: url.path) ? url : nil
         }
@@ -166,6 +169,7 @@ public final class PlaybackCacheStore: ObservableObject {
     }
 
     public func addTrack(_ track: CachedTrack) {
+        guard Self.isSafeLeafFileName(track.fileName) else { return }
         lock.withSync {
             pendingPurges.removeValue(forKey: track.trackId)?.item.cancel()
             tracksMap[track.trackId] = track
@@ -191,11 +195,7 @@ public final class PlaybackCacheStore: ObservableObject {
 
     public func removeTrack(_ trackId: String) {
         let removed: CachedTrack? = lock.withSync {
-            pendingPurges.removeValue(forKey: trackId)?.item.cancel()
-            guard let track = tracksMap.removeValue(forKey: trackId) else { return nil }
-            try? fileManager.removeItem(at: cacheDir.appendingPathComponent(track.fileName))
-            saveIndexLocked()
-            return track
+            removeTrackLocked(trackId)
         }
         if removed != nil {
             notifyChange()
@@ -212,15 +212,15 @@ public final class PlaybackCacheStore: ObservableObject {
             let token = UUID()
             let workItem = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                let shouldRemove: Bool = self.lock.withSync {
+                let didRemove: Bool = self.lock.withSync {
                     guard let current = self.pendingPurges[trackId], current.token == token else {
                         return false
                     }
                     self.pendingPurges.removeValue(forKey: trackId)
-                    return true
+                    return self.removeTrackLocked(trackId) != nil
                 }
-                if shouldRemove {
-                    self.removeTrack(trackId)
+                if didRemove {
+                    self.notifyChange()
                 }
             }
             pendingPurges[trackId] = (token: token, item: workItem)
@@ -253,7 +253,9 @@ public final class PlaybackCacheStore: ObservableObject {
                 if currentSize <= maxCapBytes { break }
                 pendingPurges.removeValue(forKey: track.trackId)?.item.cancel()
                 tracksMap.removeValue(forKey: track.trackId)
-                try? fileManager.removeItem(at: cacheDir.appendingPathComponent(track.fileName))
+                if Self.isSafeLeafFileName(track.fileName) {
+                    try? fileManager.removeItem(at: cacheDir.appendingPathComponent(track.fileName))
+                }
                 currentSize -= track.bytes
                 evictedAny = true
             }
@@ -280,6 +282,28 @@ public final class PlaybackCacheStore: ObservableObject {
     }
 
     // MARK: - Private helpers
+
+    private func removeTrackLocked(_ trackId: String) -> CachedTrack? {
+        pendingPurges.removeValue(forKey: trackId)?.item.cancel()
+        guard let track = tracksMap.removeValue(forKey: trackId) else { return nil }
+        if Self.isSafeLeafFileName(track.fileName) {
+            try? fileManager.removeItem(at: cacheDir.appendingPathComponent(track.fileName))
+        }
+        saveIndexLocked()
+        return track
+    }
+
+    private static func isSafeLeafFileName(_ name: String) -> Bool {
+        guard !name.isEmpty,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.contains("\0") else {
+            return false
+        }
+        return URL(fileURLWithPath: name).lastPathComponent == name
+    }
 
     private func saveIndexLocked() {
         try? fileManager.createDirectory(at: cacheDir, withIntermediateDirectories: true)

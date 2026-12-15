@@ -173,4 +173,112 @@ final class StorageTests: XCTestCase {
         let roundTripped = LibraryOutboxBook.decodeJSON(outbox.encodeJSON())
         XCTAssertEqual(roundTripped, outbox)
     }
+
+    func testListenHistoryFirstListenNotDoubleCountedAndParkedKeysDoNotCollide() {
+        let history = ListenHistoryStore(directories: dirs)
+        history.record(ListenRecord(atMs: 1_700_000_000_000, key: "t1", title: "Song", artist: "Artist", playedMs: 120_000, source: .spotify))
+        XCTAssertEqual(history.all().count, 1)
+        XCTAssertEqual(history.totalMinutesListened(), 2)
+
+        // Distinct account keys "a:b" and "a_b" must park to separate files without colliding.
+        history.claim(accountKey: "a:b")
+        history.record(ListenRecord(atMs: 1_700_000_100_000, key: "k_colon", title: "Colon Song", artist: "Artist", playedMs: 60_000, source: .spotify))
+        history.claim(accountKey: "a_b")
+        history.record(ListenRecord(atMs: 1_700_000_200_000, key: "k_under", title: "Underscore Song", artist: "Artist", playedMs: 60_000, source: .spotify))
+        XCTAssertEqual(history.all().map(\.key), ["k_under"])
+
+        history.claim(accountKey: "a:b")
+        XCTAssertTrue(history.all().contains(where: { $0.key == "k_colon" }))
+        XCTAssertFalse(history.all().contains(where: { $0.key == "k_under" }))
+    }
+
+    func testOfflineTrackStoreMissingBothIndexesPreservesSurvivingMedia() throws {
+        let store = OfflineTrackStore(directories: dirs)
+        try FileManager.default.createDirectory(at: store.audioDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: store.coverDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: store.lyricsDir, withIntermediateDirectories: true)
+
+        try SafeFileStore.writeDataSafely(Data("audio".utf8), to: store.audioDir.appendingPathComponent("orphan.flac"))
+        try SafeFileStore.writeDataSafely(Data("cover".utf8), to: store.coverDir.appendingPathComponent("orphan.jpg"))
+        try SafeFileStore.writeDataSafely(Data("{}".utf8), to: store.lyricsDir.appendingPathComponent("orphan.json"))
+
+        // Neither index.json nor index.json.bak exists, but media files are present -> recover instead of sweep.
+        _ = store.load()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.recoveredDir.appendingPathComponent("audio/orphan.flac").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.recoveredDir.appendingPathComponent("covers/orphan.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.recoveredDir.appendingPathComponent("lyrics/orphan.json").path))
+    }
+
+    func testOfflineTrackStoreUnreadableOwnerRejectsClaimAndClearsNotAnswering() throws {
+        let store = OfflineTrackStore(directories: dirs)
+        _ = store.load()
+        let ownerFile = store.rootDir.appendingPathComponent("owner")
+        try SafeFileStore.writeTextSafely("../escape", to: ownerFile)
+        XCTAssertEqual(store.claimForAccount(userId: "userA"), .notCleared)
+
+        // Valid switch clears both statusMap and notAnsweringMap.
+        try FileManager.default.removeItem(at: ownerFile)
+        XCTAssertEqual(store.claimForAccount(userId: "userA"), .ready)
+        store.setNotAnsweringReason("timeout", for: "t1")
+        XCTAssertEqual(store.notAnsweringReasons["t1"], "timeout")
+        XCTAssertEqual(store.claimForAccount(userId: "userB"), .ready)
+        XCTAssertNil(store.notAnsweringReasons["t1"])
+    }
+
+    func testOfflineAndPlaybackCacheRejectPathTraversalNames() throws {
+        let outsideFile = tempRoot.appendingPathComponent("do-not-delete.txt")
+        try SafeFileStore.writeTextSafely("keep", to: outsideFile)
+
+        let offline = OfflineTrackStore(directories: dirs)
+        _ = offline.load()
+        offline.add(OfflineTrack(trackId: "bad", title: "Bad", artist: "A", album: "", file: "../../do-not-delete.txt"))
+        _ = offline.remove(trackId: "bad")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+
+        let cache = PlaybackCacheStore(directories: dirs)
+        cache.load()
+        cache.addTrack(CachedTrack(trackId: "bad", title: "Bad", artist: "A", fileName: "../../do-not-delete.txt", bytes: 4))
+        XCTAssertFalse(cache.isCached("bad"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+    }
+
+    func testLocalPlaylistsStoreFailedReadDoesNotOverwriteFile() throws {
+        let playlists = LocalPlaylistsStore(directories: dirs)
+        let newerSchema = #"{"version":99,"playlists":[],"additions":{}}"#
+        try SafeFileStore.writeTextSafely(newerSchema, to: dirs.localPlaylistsFile)
+
+        _ = playlists.create(name: "Should Not Clobber")
+        let onDisk = try SafeFileStore.readText(from: dirs.localPlaylistsFile)
+        XCTAssertEqual(onDisk, newerSchema)
+    }
+
+    func testUserDefaultsPreferenceStoreRoundTripAllTypes() throws {
+        let suiteName = "astral.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = UserDefaultsPreferenceStore(userDefaults: defaults)
+        store.setBool(true, forKey: "k_bool", in: .settingsPrefs)
+        store.setInt(42, forKey: "k_int", in: .settingsPrefs)
+        store.setInt64(9_000_000_000, forKey: "k_int64", in: .settingsPrefs)
+        store.setFloat(1.25, forKey: "k_float", in: .settingsPrefs)
+        store.setString("STARRY_NIGHT", forKey: "k_str", in: .settingsPrefs)
+        store.setStringSet(["a", "b"], forKey: "k_set", in: .settingsPrefs)
+
+        XCTAssertTrue(store.bool(forKey: "k_bool", in: .settingsPrefs, default: false))
+        XCTAssertEqual(store.int(forKey: "k_int", in: .settingsPrefs, default: 0), 42)
+        XCTAssertEqual(store.int64(forKey: "k_int64", in: .settingsPrefs, default: 0), 9_000_000_000)
+        XCTAssertEqual(store.float(forKey: "k_float", in: .settingsPrefs, default: 0), 1.25, accuracy: 0.001)
+        XCTAssertEqual(store.string(forKey: "k_str", in: .settingsPrefs), "STARRY_NIGHT")
+        XCTAssertEqual(store.stringSet(forKey: "k_set", in: .settingsPrefs), ["a", "b"])
+
+        let all = store.allValues(in: .settingsPrefs)
+        XCTAssertEqual(all["k_bool"], .bool(true))
+        XCTAssertEqual(all["k_int"], .int(42))
+        XCTAssertEqual(all["k_int64"], .int64(9_000_000_000))
+        XCTAssertEqual(all["k_str"], .string("STARRY_NIGHT"))
+
+        store.removeAll(in: .settingsPrefs)
+        XCTAssertTrue(store.allValues(in: .settingsPrefs).isEmpty)
+    }
 }
