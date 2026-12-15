@@ -31,6 +31,10 @@ function install(file, document, globals = {}) {
         end(target) {
             listeners.ended({target});
             return messages.shift();
+        },
+        playing(target) {
+            listeners.playing({target});
+            return messages.shift();
         }
     };
 }
@@ -185,6 +189,7 @@ test("Spotify interpolates active progress and scopes transport and end events",
     }
     assert.deepEqual(calls, [uri, "pause", "resume", 750]);
     assert.equal((await bridge.call("pause", {uri: "other"})).ok, false);
+    assert.deepEqual(bridge.playing({}), {type: "mediaChanged"});
     assert.deepEqual(bridge.end({ended: true, currentTime: 180}), {type: "ended", uri});
     state.item.metadata = {is_advertisement: "true"};
     assert.equal((await bridge.call("state")).value.ad, true);
@@ -219,6 +224,8 @@ test("YouTube Music transports affect only the selected track", async () => {
     }
     assert.deepEqual(calls, ["pause", "resume", 1.5]);
     assert.equal((await bridge.call("resume", {videoID: "other"})).ok, false);
+    assert.equal(bridge.playing({}), undefined);
+    assert.deepEqual(bridge.playing(element), {type: "mediaChanged"});
     assert.equal(bridge.end({ended: true}), undefined);
     assert.deepEqual(bridge.end(element), {type: "ended", uri: "ytmusic:track:" + videoID});
     ad = true;

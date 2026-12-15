@@ -192,6 +192,7 @@ final class SessionStore: ObservableObject {
         isSignInSheetPresented = false
         restoreNotice = nil
         discardCore()
+        AppLogStore.shared.clear()
         currentAccount = nil
         authStage = .welcome
         isRestoring = false

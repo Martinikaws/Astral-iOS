@@ -58,6 +58,29 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(updates, 2)
     }
 
+    func testRemoteCommandSnapshotRejectsStaleGenerationAndDisabledActions() {
+        let snapshot = NowPlayingCommandSnapshot()
+        XCTAssertFalse(snapshot.accepts(.play, generation: 0))
+        let availability = NowPlayingControls.CommandAvailability(
+            canPlay: false,
+            canPause: true,
+            canGoNext: true,
+            canGoBack: false,
+            canSeek: true
+        )
+        snapshot.update(generation: 2, availability: availability)
+        XCTAssertFalse(snapshot.accepts(.pause, generation: 1))
+        XCTAssertFalse(snapshot.accepts(.play, generation: 2))
+        XCTAssertTrue(snapshot.accepts(.pause, generation: 2))
+        XCTAssertTrue(snapshot.accepts(.toggle, generation: 2))
+        XCTAssertTrue(snapshot.accepts(.next, generation: 2))
+        XCTAssertFalse(snapshot.accepts(.previous, generation: 2))
+        XCTAssertTrue(snapshot.accepts(.seek(15), generation: 2))
+        snapshot.update(generation: 3, availability: nil)
+        XCTAssertFalse(snapshot.accepts(.pause, generation: 2))
+        XCTAssertFalse(snapshot.accepts(.pause, generation: 3))
+    }
+
     func testRouteLossSurvivesOpeningAndLateTransportResult() {
         var sync = WebPlaybackSync()
         sync.routeLost()

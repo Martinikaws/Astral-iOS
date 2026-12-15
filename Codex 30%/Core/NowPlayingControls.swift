@@ -35,6 +35,7 @@ final class NowPlayingControls {
 
     private let center = MPNowPlayingInfoCenter.default()
     private let targets = RemoteCommandTargets()
+    private let stateSnapshot = NowPlayingCommandSnapshot()
     private var generation = 0
     private var isOwningNowPlaying = false
     private var availability: CommandAvailability?
@@ -46,6 +47,7 @@ final class NowPlayingControls {
         isOwningNowPlaying = true
         let commands = MPRemoteCommandCenter.shared()
         let current = generation
+        let snapshot = stateSnapshot
         let dispatch: @Sendable (Action) -> Void = { [weak self] action in
             Task { @MainActor in
                 guard let self, self.generation == current else { return }
@@ -55,6 +57,7 @@ final class NowPlayingControls {
         }
         func add(_ command: MPRemoteCommand, _ action: Action) {
             let token = command.addTarget { _ in
+                guard snapshot.accepts(action, generation: current) else { return .commandFailed }
                 dispatch(action)
                 return .success
             }
@@ -68,7 +71,8 @@ final class NowPlayingControls {
         let seekCommand = commands.changePlaybackPositionCommand
         let seekToken = seekCommand.addTarget { event in
             guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
-                  seconds.isFinite, seconds >= 0 else { return .commandFailed }
+                  seconds.isFinite, seconds >= 0,
+                  snapshot.accepts(.seek(seconds), generation: current) else { return .commandFailed }
             dispatch(.seek(seconds))
             return .success
         }
@@ -163,9 +167,48 @@ final class NowPlayingControls {
         commands.previousTrackCommand.isEnabled = next.canGoBack
         commands.changePlaybackPositionCommand.isEnabled = next.canSeek
         availability = next
+        stateSnapshot.update(generation: generation, availability: next)
     }
 
     private func isActionEnabled(_ action: Action) -> Bool {
+        NowPlayingCommandSnapshot.isActionEnabled(action, in: availability)
+    }
+
+    private func removeTargets() {
+        generation += 1
+        targets.clear()
+        availability = nil
+        stateSnapshot.update(generation: generation, availability: nil)
+    }
+}
+
+/// Thread-safe snapshot checked synchronously inside `MPRemoteCommand.addTarget` callbacks
+/// so stale or disabled remote commands return `.commandFailed` immediately.
+final class NowPlayingCommandSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    private var availability: NowPlayingControls.CommandAvailability?
+
+    func update(generation: Int, availability: NowPlayingControls.CommandAvailability?) {
+        lock.lock()
+        self.generation = generation
+        self.availability = availability
+        lock.unlock()
+    }
+
+    func accepts(_ action: NowPlayingControls.Action, generation expectedGeneration: Int) -> Bool {
+        lock.lock()
+        let matches = self.generation == expectedGeneration
+        let current = self.availability
+        lock.unlock()
+        guard matches else { return false }
+        return Self.isActionEnabled(action, in: current)
+    }
+
+    static func isActionEnabled(
+        _ action: NowPlayingControls.Action,
+        in availability: NowPlayingControls.CommandAvailability?
+    ) -> Bool {
         guard let availability else { return false }
         switch action {
         case .play: return availability.canPlay
@@ -175,12 +218,6 @@ final class NowPlayingControls {
         case .previous: return availability.canGoBack
         case .seek: return availability.canSeek
         }
-    }
-
-    private func removeTargets() {
-        generation += 1
-        targets.clear()
-        availability = nil
     }
 }
 
