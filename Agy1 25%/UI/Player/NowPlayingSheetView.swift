@@ -616,6 +616,47 @@ struct NowPlayingQueueSheet: View {
                             )
                         }
 
+                        if !playback.manualQueuedEntries.isEmpty {
+                            HStack(spacing: tokens.spacingSmall) {
+                                Image(systemName: "text.badge.plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(tokens.accent)
+                                    .accessibilityHidden(true)
+
+                                Text(
+                                    playback.manualQueuedEntries.count == 1
+                                        ? "1 track added to Next in Queue"
+                                        : "\(playback.manualQueuedEntries.count) tracks added to Next in Queue"
+                                )
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(tokens.primaryText)
+
+                                Spacer(minLength: 0)
+
+                                Button {
+                                    playback.clearManualQueue()
+                                } label: {
+                                    Text("Clear")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(tokens.accent)
+                                        .frame(minWidth: 44, minHeight: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear manually queued tracks")
+                            }
+                            .padding(.horizontal, tokens.spacingMedium)
+                            .padding(.vertical, 6)
+                            .background(tokens.resolvedChromeSurface(reduceTransparency: reduceTransparency))
+                            .overlay(
+                                Rectangle()
+                                    .fill(tokens.hairline)
+                                    .frame(height: 1)
+                                    .accessibilityHidden(true),
+                                alignment: .bottom
+                            )
+                        }
+
                         List {
                             ForEach(playback.queueEntries) { entry in
                                 let isCurrent = isCurrentQueueEntry(entry)

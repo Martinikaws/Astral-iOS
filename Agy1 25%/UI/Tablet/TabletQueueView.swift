@@ -393,7 +393,6 @@ struct TabletQueueView: View {
 
     private var queueList: some View {
         let startOffset = upcomingStartIndex
-        let upcoming = upcomingEntries
         let history = historyEntries
         let activeEntry = currentQueueEntry
         let fallbackCurrentTrack = activeEntry == nil ? playback.currentTrack : nil
@@ -447,7 +446,56 @@ struct TabletQueueView: View {
                     .listRowInsets(rowInsets)
             }
 
-            if !upcoming.isEmpty {
+            let manualQueued = playback.manualQueuedEntries
+            let contextUpcoming = playback.contextUpcomingEntries
+
+            if !manualQueued.isEmpty {
+                HStack {
+                    Text("Next in Queue")
+                        .font(style == .basicSheet ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+                        .foregroundColor(tokens.secondaryText)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        onUserInteraction?()
+                        playback.clearManualQueue()
+                    } label: {
+                        Text("Clear")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(activeAccent)
+                            .frame(minWidth: 44, minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear Next in Queue")
+                }
+                .frame(minHeight: headingMinHeight, alignment: .leading)
+                .moveDisabled(true)
+                .deleteDisabled(true)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(headingInsets)
+
+                ForEach(manualQueued) { entry in
+                    upcomingQueueRow(
+                        for: entry,
+                        isCurrent: false,
+                        upcomingStartIndex: startOffset
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(rowInsets)
+                }
+                .onDelete { offsets in
+                    onUserInteraction?()
+                    let mapped = IndexSet(offsets.compactMap { manualQueued.indices.contains($0) ? manualQueued[$0].index : nil })
+                    playback.removeQueueItems(at: mapped)
+                }
+            }
+
+            if !contextUpcoming.isEmpty {
                 sectionHeadingRow(style == .starryPanel ? "Up Next" : "Next Up")
                     .moveDisabled(true)
                     .deleteDisabled(true)
@@ -455,7 +503,7 @@ struct TabletQueueView: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(headingInsets)
 
-                ForEach(upcoming) { entry in
+                ForEach(contextUpcoming) { entry in
                     let isCurrent = isCurrentQueueEntry(entry)
                     upcomingQueueRow(
                         for: entry,
@@ -469,16 +517,23 @@ struct TabletQueueView: View {
                 }
                 .onMove { source, destination in
                     onUserInteraction?()
-                    let mappedSource = IndexSet(source.map { startOffset + $0 })
-                    let mappedDestination = startOffset + destination
+                    let mappedSource = IndexSet(source.compactMap { contextUpcoming.indices.contains($0) ? contextUpcoming[$0].index : nil })
+                    let mappedDestination: Int
+                    if contextUpcoming.indices.contains(destination) {
+                        mappedDestination = contextUpcoming[destination].index
+                    } else if let last = contextUpcoming.last {
+                        mappedDestination = last.index + 1
+                    } else {
+                        mappedDestination = startOffset + destination
+                    }
                     playback.moveQueueItems(from: mappedSource, to: mappedDestination)
                 }
                 .onDelete { offsets in
                     onUserInteraction?()
-                    let mappedOffsets = IndexSet(offsets.map { startOffset + $0 })
+                    let mappedOffsets = IndexSet(offsets.compactMap { contextUpcoming.indices.contains($0) ? contextUpcoming[$0].index : nil })
                     playback.removeQueueItems(at: mappedOffsets)
                 }
-            } else if activeEntry != nil || fallbackCurrentTrack != nil {
+            } else if manualQueued.isEmpty, activeEntry != nil || fallbackCurrentTrack != nil {
                 endOfQueueNoteRow
                     .moveDisabled(true)
                     .deleteDisabled(true)

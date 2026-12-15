@@ -38,6 +38,18 @@ final class SpotifyWebSession {
         }
     }
 
+    func accountID() async -> String? {
+        let generation = page.channel.generation
+        if let username = (try? await page.request("accountID")) as? String, !username.isEmpty { return username }
+        guard !Task.isCancelled, generation == page.channel.generation else { return nil }
+        // A missing UserAPI must not trigger authentication renewal inside a ready callback.
+        let query = SpotifyQuery.profileAttributes
+        let args: CatalogRead.Object = ["name": query.rawValue, "hash": query.hash, "variables": CatalogRead.Object()]
+        guard let answer = (try? await page.request("catalog", args: args)) as? CatalogRead.Object,
+              let root = try? CatalogRead.checked(answer, allowPartial: false) else { return nil }
+        return root.path("data.me.profile.username") as? String
+    }
+
     private func checkToken() async throws -> Bool {
         guard let signedIn = try await page.request("signedIn") as? Bool else {
             throw CatalogFailure.malformed
@@ -120,7 +132,7 @@ final class SpotifyWebSession {
         }
     }
 
-    private func browsePage(uri: String, offset: Int, limit: Int) async throws -> LibraryPage<CatalogSong> {
+    func browsePage(uri: String, offset: Int, limit: Int) async throws -> LibraryPage<CatalogSong> {
         let parts = uri.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "spotify",
               SpotifySession.validID(String(parts[2])), offset >= 0, (1...50).contains(limit) else {
@@ -206,7 +218,7 @@ final class SpotifyWebSession {
         }
     }
 
-    private func authenticatedGeneration() async throws -> Int {
+    func authenticatedGeneration() async throws -> Int {
         let generation = page.channel.generation
         guard try await checkToken() else { throw CatalogFailure.signedOut }
         guard page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
@@ -248,7 +260,7 @@ final class SpotifyWebSession {
         throw CoreProviderFailure.libraryChangeUnconfirmed
     }
 
-    private func catalog(_ name: String, hash: String, variables: [String: Any]) async throws -> CatalogRead.Object {
+    func catalog(_ name: String, hash: String, variables: [String: Any]) async throws -> CatalogRead.Object {
         try await read {
             let generation = try await self.authenticatedGeneration()
             guard self.page.channel.generation == generation else { throw PageChannel.Failure.reloaded }
@@ -388,7 +400,147 @@ final class SpotifyWebSession {
                 if (!item || isAd(item) || item.uri !== args.uri) throw new Error("Track changed");
                 return api;
             };
+            const playlistURI = uri => typeof uri === "string" && /^spotify:playlist:[A-Za-z0-9]{22}$/.test(uri);
+            const required = name => {
+                const api = service(name);
+                if (!api) throw {reason: "libraryUnavailable"};
+                return api;
+            };
+            const accepted = value => {
+                if (value === false || value?.success === false) throw new Error("Rejected");
+                return true;
+            };
+            const ownedLists = async () => {
+                const root = await required("RootlistAPI").getContents();
+                if (!Array.isArray(root?.items)) throw new Error("No root list");
+                const lists = [];
+                const visit = rows => {
+                    for (const row of rows) {
+                        if (row?.type === "folder") { visit(row.items || []); continue; }
+                        const parts = row?.uri?.split(":") || [];
+                        const uri = parts.length === 5 && parts[0] === "spotify" && parts[1] === "user" &&
+                            parts[3] === "playlist" ? "spotify:playlist:" + parts[4] : row?.uri;
+                        if (playlistURI(uri)) lists.push({uri, name: row.name || "", owner: row.isOwnedBySelf === true,
+                            canAdd: row.isOwnedBySelf === true || row.canAdd === true});
+                    }
+                };
+                visit(root.items);
+                return lists;
+            };
+            const permission = async (uri, addOnly = false) => {
+                if (!playlistURI(uri)) throw new Error("Invalid playlist");
+                const list = (await ownedLists()).find(row => row.uri === uri);
+                if (!list?.owner && !(addOnly && list?.canAdd)) throw {status: 403};
+            };
+            const membership = async ({uri, saved}) => {
+                if (playlistURI(uri)) {
+                    if (typeof saved !== "boolean") return (await ownedLists()).some(row => row.uri === uri);
+                    const root = required("RootlistAPI");
+                    return accepted(saved ? await root.add([uri], {before: "start"}) : await root.remove([{uri}]));
+                }
+                if (!/^spotify:(artist|album|show):[A-Za-z0-9]{22}$/.test(uri)) throw new Error("Invalid item");
+                const api = required("LibraryAPI");
+                if (typeof saved !== "boolean") {
+                    const flags = await api.contains(uri);
+                    if (!Array.isArray(flags) || typeof flags[0] !== "boolean") throw new Error("Invalid answer");
+                    return flags[0];
+                }
+                return accepted(await api[saved ? "add" : "remove"]({uris: [uri]}));
+            };
+            const privacy = async (uri, visible) => {
+                if (typeof visible !== "boolean") throw new Error("Missing access");
+                const root = required("RootlistAPI");
+                const permissions = required("PlaylistPermissionsAPI");
+                if (!visible && String(await root.getPublishedState(uri)) === "true") {
+                    accepted(await root.setPublishedState(uri, false));
+                }
+                const level = visible ? "VIEWER" : "BLOCKED";
+                accepted(await permissions.setBasePermission(uri, level));
+                return await permissions.getBasePermission(uri) === level;
+            };
+            const details = async (uri, args) => {
+                const api = required("PlaylistAPI");
+                const fields = {};
+                if (typeof args.name === "string" && args.name.trim()) fields.name = args.name;
+                if (typeof args.description === "string") fields.description = args.description;
+                if (!Object.keys(fields).length) throw new Error("Missing details");
+                accepted(await api.updateDetails(uri, fields));
+                for (let i = 0; i < 6; i++) {
+                    const actual = await api.getMetadata(uri);
+                    if (Object.keys(fields).every(key => (actual?.[key] ?? "") === fields[key])) return true;
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                }
+                return false;
+            };
             const commands = {
+                accountID: async () => {
+                    const user = await required("UserAPI").getUser();
+                    return typeof user?.username === "string" ? user.username : null;
+                },
+                radio: async ({seed}) => {
+                    if (!/^spotify:(track|artist|album|playlist):[A-Za-z0-9]{22}$/.test(seed)) {
+                        throw new Error("Invalid seed");
+                    }
+                    const token = await required("TokenProvider").getToken();
+                    if (!token?.accessToken || token.isAnonymous) throw {status: 401};
+                    const url = "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/" +
+                        seed + "?response-format=json";
+                    const response = await fetch(url, {redirect: "error", credentials: "omit",
+                        headers: {Authorization: "Bearer " + token.accessToken}});
+                    if (!response.ok) throw {status: response.status};
+                    const body = await response.json();
+                    return body?.mediaItems?.find(row => playlistURI(row.uri))?.uri || null;
+                },
+                membership,
+                "playlist.lists": ownedLists,
+                "playlist.access": async ({uri}) => {
+                    if (!playlistURI(uri)) throw new Error("Invalid playlist");
+                    const row = (await ownedLists()).find(item => item.uri === uri);
+                    const level = row?.owner ? await required("PlaylistPermissionsAPI").getBasePermission(uri) : null;
+                    return {owner: !!row?.owner, canAdd: !!row?.canAdd,
+                        visible: level === "VIEWER" ? true : level === "BLOCKED" ? false : null};
+                },
+                "playlist.create": async args => {
+                    if (!args.name?.trim() || typeof args.visible !== "boolean") throw new Error("Invalid details");
+                    const created = await required("RootlistAPI").createPlaylist(args.name, {before: "start"});
+                    const uri = created?.uri || created;
+                    if (!playlistURI(uri)) return null;
+                    try {
+                        if (!await privacy(uri, args.visible)) return null;
+                        if (args.description && !await details(uri, {description: args.description})) return null;
+                        return uri;
+                    } catch (_) { return null; }
+                },
+                "playlist.details": async args => {
+                    await permission(args.uri);
+                    return details(args.uri, args);
+                },
+                "playlist.privacy": async args => {
+                    await permission(args.uri);
+                    return privacy(args.uri, args.visible);
+                },
+                "playlist.cover": async args => {
+                    await permission(args.uri);
+                    const api = required("PlaylistAPI");
+                    let token = null;
+                    if (args.jpeg) {
+                        const bytes = Uint8Array.from(atob(args.jpeg), c => c.charCodeAt(0));
+                        token = await api.uploadImage(new Blob([bytes], {type: "image/jpeg"}));
+                        if (!token) throw new Error("Upload failed");
+                    }
+                    return accepted(await api.updateDetails(args.uri, {imageUploadToken: token}));
+                },
+                "playlist.items": async ({name, hash, variables}) => {
+                    if (!["addToPlaylist", "removeFromPlaylist", "moveItemsInPlaylist"].includes(name) ||
+                        !/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid mutation");
+                    if (name === "addToPlaylist" && !variables.playlistItemUris?.every(validTrack)) {
+                        throw new Error("Invalid tracks");
+                    }
+                    await permission(variables.playlistUri, name === "addToPlaylist");
+                    return platform.getGraphQLLoader()({
+                        name, sha256Hash: hash, operation: "mutation", value: null
+                    }, variables);
+                },
                 signedIn: async () => {
                     const provider = service("TokenProvider");
                     if (typeof provider?.getToken !== "function") throw {reason: "bridgeUnavailable"};
@@ -400,7 +552,9 @@ final class SpotifyWebSession {
                 },
                 catalog: args => {
                     if (!["searchTracks", "searchAlbums", "searchPlaylists", "getAlbum", "fetchPlaylistContents",
-                        "libraryV3", "fetchLibraryTracks"].includes(args.name) ||
+                        "libraryV3", "fetchLibraryTracks", "home", "browseAll", "browsePage", "queryWhatsNewFeed",
+                        "searchArtists", "searchPodcasts", "searchFullEpisodes", "searchUsers", "queryArtistOverview",
+                        "queryArtistDiscographyAll", "fetchPlaylist", "profileAttributes"].includes(args.name) ||
                         !/^[a-f0-9]{64}$/.test(args.hash)) throw new Error("Invalid operation");
                     return platform.getGraphQLLoader()({
                         name: args.name, operation: "query", sha256Hash: args.hash, value: null

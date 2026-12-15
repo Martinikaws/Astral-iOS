@@ -49,7 +49,7 @@ public enum PassExclusionFilter {
     /// Keys inside otherwise transferable suites that remain device-local
     /// (mirrors `PassAndroid.OWN_KEYS`).
     public static let ownKeys: [String: Set<String>] = [
-        "myspoti_prefs": ["SetupDone", "LoggedIn"],
+        "myspoti_prefs": ["SetupDone", "LoggedIn", "active_storage_account"],
     ]
 
     /// Returns `true` if the named preference suite may be included in a `:pass` transfer.

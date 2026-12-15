@@ -40,7 +40,7 @@ final class SpotifyLibraryTests: XCTestCase {
         XCTAssertEqual(page.items.count, 1)
         XCTAssertEqual(page.nextOffset, 2)
         XCTAssertEqual(track.song, CatalogSong(uri: uri, title: "Saved song", artists: ["First", "Second"],
-                                               milliseconds: 182_000, playable: false))
+                                               milliseconds: 182_000, playable: false, artworkURL: track.artworkURL))
         XCTAssertEqual(track.artworkURL?.lastPathComponent, "track")
     }
 

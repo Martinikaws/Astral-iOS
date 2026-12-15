@@ -17,7 +17,10 @@ private struct LibraryCollectionLoadKey: Equatable {
 struct LibraryView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var libraryOrg: LibraryOrganizationStore
+    @EnvironmentObject private var playlistEditor: PlaylistEditingStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -27,26 +30,30 @@ struct LibraryView: View {
     @Environment(\.tabletVerticalScrollHandler) private var tabletVerticalScrollHandler
 
     @State private var selectedFilter: LibraryFilter = .all
-    @State private var isGridViewEnabled: Bool = false
+    @State private var isNewFolderSheetPresented: Bool = false
+    @State private var newFolderName: String = ""
+    @State private var isNewPlaylistSheetPresented: Bool = false
+    @State private var newPlaylistName: String = ""
 
     init() {}
 
     private var tokens: AstralLookTokens { lookStore.tokens }
 
     private var showsGridToggle: Bool {
-        tabletMetrics.usesTabletPageAdaptations
-            && lookStore.activeLook != .squared
-            && !dynamicTypeSize.isAccessibilitySize
+        !dynamicTypeSize.isAccessibilitySize
     }
 
     private var usesLibraryGrid: Bool {
-        showsGridToggle && isGridViewEnabled
+        showsGridToggle && libraryOrg.isGridView
     }
 
     private var libraryGridColumns: [GridItem] {
-        Array(
+        let count = tabletMetrics.usesTabletPageAdaptations
+            ? tabletMetrics.libraryGridColumns()
+            : 2
+        return Array(
             repeating: GridItem(.flexible(), spacing: tokens.spacingMedium),
-            count: tabletMetrics.libraryGridColumns()
+            count: count
         )
     }
 
@@ -54,22 +61,38 @@ struct LibraryView: View {
         library.collectionFeed(for: selectedFilter)
     }
 
-    private var displayedEntries: [LibraryEntryItem] {
+    private var localPlaylistEntriesForFilter: [LibraryEntryItem] {
+        switch selectedFilter {
+        case .all, .playlists:
+            return playlistEditor.localPlaylistLibraryEntries()
+        case .artists, .albums:
+            return []
+        }
+    }
+
+    private var rawEntries: [LibraryEntryItem] {
+        let local = localPlaylistEntriesForFilter
         #if DEBUG
         if library.isMock {
+            let mock: [LibraryEntryItem]
             switch selectedFilter {
             case .all:
-                return MockCatalog.libraryEntries
+                mock = MockCatalog.libraryEntries
             case .playlists:
-                return MockCatalog.libraryEntries.filter { $0.kind == .playlist }
+                mock = MockCatalog.libraryEntries.filter { $0.kind == .playlist }
             case .artists:
-                return MockCatalog.libraryEntries.filter { $0.kind == .artist }
+                mock = MockCatalog.libraryEntries.filter { $0.kind == .artist }
             case .albums:
-                return MockCatalog.libraryEntries.filter { $0.kind == .album }
+                mock = MockCatalog.libraryEntries.filter { $0.kind == .album }
             }
+            return local + mock
         }
         #endif
-        return activeFeed.items
+        return local + activeFeed.items
+    }
+
+    private var displayedEntries: [LibraryEntryItem] {
+        libraryOrg.organizedEntries(from: rawEntries)
     }
 
     private var collectionLoadKey: LibraryCollectionLoadKey {
@@ -125,6 +148,14 @@ struct LibraryView: View {
                                     enabled: tabletMetrics.usesTabletPageAdaptations
                                 )
 
+                            if !libraryOrg.folders.isEmpty || libraryOrg.activeFolder != nil {
+                                foldersStripSection
+                                    .tabletCappedWidth(
+                                        TabletWindowMetrics.maxPageWidth,
+                                        enabled: tabletMetrics.usesTabletPageAdaptations
+                                    )
+                            }
+
                             libraryEntriesSection
                                 .tabletCappedWidth(
                                     TabletWindowMetrics.maxPageWidth,
@@ -160,7 +191,28 @@ struct LibraryView: View {
         .navigationBarTitleDisplayMode(.large)
         .astralDarkNavigationBar()
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        newPlaylistName = ""
+                        isNewPlaylistSheetPresented = true
+                    } label: {
+                        Label("New Local Playlist", systemImage: "music.note.list")
+                    }
+
+                    Button {
+                        newFolderName = ""
+                        isNewFolderSheetPresented = true
+                    } label: {
+                        Label("New Folder", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundColor(tokens.primaryText)
+                        .accessibilityHidden(true)
+                }
+                .accessibilityLabel("Create playlist or folder")
+
                 Button {
                     router.push(.settings)
                 } label: {
@@ -171,6 +223,16 @@ struct LibraryView: View {
                 .accessibilityLabel("Settings")
                 .accessibilityHint("Opens Astral settings")
             }
+        }
+        .sheet(isPresented: $isNewFolderSheetPresented) {
+            newFolderSheet
+                .environmentObject(playback)
+                .environmentObject(lookStore)
+        }
+        .sheet(isPresented: $isNewPlaylistSheetPresented) {
+            newPlaylistSheet
+                .environmentObject(playback)
+                .environmentObject(lookStore)
         }
         .task(id: collectionLoadKey) {
             library.loadCollectionsIfNeeded(filter: selectedFilter)
@@ -338,13 +400,54 @@ struct LibraryView: View {
 
     private var sectionHeader: some View {
         HStack(spacing: tokens.spacingSmall) {
-            Text("Your Collection")
+            Text(libraryOrg.activeFolder?.name ?? "Your Collection")
                 .font(.title3)
                 .astralTitleStyle(tokens: tokens)
                 .foregroundColor(tokens.primaryText)
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: tokens.spacingSmall)
+
+            Menu {
+                ForEach(LibrarySortMode.allCases, id: \.id) { mode in
+                    Button {
+                        libraryOrg.setSortMode(mode)
+                    } label: {
+                        HStack {
+                            Label(mode.title, systemImage: mode.systemImage)
+                            if libraryOrg.sortMode == mode {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+
+                if libraryOrg.sortMode == .custom && !libraryOrg.customOrderKeys.isEmpty {
+                    Divider()
+                    Button(role: .destructive) {
+                        libraryOrg.resetCustomOrder()
+                    } label: {
+                        Label("Reset Custom Order", systemImage: "arrow.counterclockwise")
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(tokens.primaryText)
+                    .frame(width: 44, height: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                            .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                            .stroke(tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous))
+                    .accessibilityHidden(true)
+            }
+            .accessibilityLabel("Sort library, currently \(libraryOrg.sortMode.title)")
+            .accessibilityHint("Changes how your collection is sorted")
 
             if !library.isMock && library.isFilterSupported(selectedFilter) {
                 Button {
@@ -374,9 +477,9 @@ struct LibraryView: View {
 
             if showsGridToggle {
                 Button {
-                    isGridViewEnabled.toggle()
+                    libraryOrg.toggleGridView()
                 } label: {
-                    Image(systemName: isGridViewEnabled ? "list.bullet" : "square.grid.2x2")
+                    Image(systemName: libraryOrg.isGridView ? "list.bullet" : "square.grid.2x2")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(tokens.primaryText)
                         .frame(width: 44, height: 44)
@@ -392,10 +495,182 @@ struct LibraryView: View {
                         .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isGridViewEnabled ? "Switch to list view" : "Switch to grid view")
+                .accessibilityLabel(libraryOrg.isGridView ? "Switch to list view" : "Switch to grid view")
                 .accessibilityHint("Changes how your collection is laid out")
             }
         }
+    }
+
+    private var foldersStripSection: some View {
+        VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+            HStack(spacing: tokens.spacingSmall) {
+                Text("Folders")
+                    .font(.headline)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+
+                Spacer(minLength: tokens.spacingSmall)
+
+                if let activeFolder = libraryOrg.activeFolder {
+                    Button {
+                        libraryOrg.selectFolder(nil)
+                    } label: {
+                        Text("All Items")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(tokens.accent)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Exit folder \(activeFolder.name)")
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: tokens.spacingSmall) {
+                    ForEach(libraryOrg.folders, id: \.id) { folder in
+                        let isSelected = libraryOrg.activeFolderID == folder.id
+                        Button {
+                            libraryOrg.selectFolder(isSelected ? nil : folder.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: isSelected ? "folder.fill" : "folder")
+                                    .font(.caption.weight(.semibold))
+                                    .accessibilityHidden(true)
+
+                                Text(folder.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+
+                                Text("(\(folder.itemIDs.count))")
+                                    .font(.caption)
+                                    .opacity(0.8)
+                            }
+                            .foregroundColor(isSelected ? tokens.onAccent : tokens.primaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                    .fill(
+                                        isSelected
+                                            ? tokens.accent
+                                            : tokens.resolvedSurface(reduceTransparency: reduceTransparency)
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                    .stroke(!isSelected && tokens.showsCardHairline ? tokens.hairline : .clear, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                libraryOrg.deleteFolder(id: folder.id)
+                            } label: {
+                                Label("Delete Folder", systemImage: "trash")
+                            }
+                        }
+                        .accessibilityLabel("\(folder.name) folder, \(folder.itemIDs.count) items")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+    }
+
+    private var newFolderSheet: some View {
+        NavigationView {
+            ZStack {
+                AstralLookBackdrop()
+
+                VStack(alignment: .leading, spacing: tokens.spacingMedium) {
+                    Text("Folder Name")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.secondaryText)
+
+                    TextField("e.g. Late Night, Study, Favorites", text: $newFolderName)
+                        .textFieldStyle(.plain)
+                        .foregroundColor(tokens.primaryText)
+                        .padding(12)
+                        .astralCardChrome(tokens: tokens)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(tokens.spacingMedium)
+            }
+            .navigationTitle("New Folder")
+            .navigationBarTitleDisplayMode(.inline)
+            .astralDarkNavigationBar()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isNewFolderSheetPresented = false
+                    }
+                    .foregroundColor(tokens.accent)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        libraryOrg.createFolder(name: newFolderName)
+                        isNewFolderSheetPresented = false
+                    }
+                    .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .foregroundColor(tokens.accent)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private var newPlaylistSheet: some View {
+        NavigationView {
+            ZStack {
+                AstralLookBackdrop()
+
+                VStack(alignment: .leading, spacing: tokens.spacingMedium) {
+                    Text("Playlist Name")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.secondaryText)
+
+                    TextField("e.g. Night Drive, Mix Tape", text: $newPlaylistName)
+                        .textFieldStyle(.plain)
+                        .foregroundColor(tokens.primaryText)
+                        .padding(12)
+                        .astralCardChrome(tokens: tokens)
+
+                    Text("Stored locally on this device. Provider playlist creation will connect once Core playlist writes are enabled.")
+                        .font(.caption)
+                        .foregroundColor(tokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(tokens.spacingMedium)
+            }
+            .navigationTitle("New Playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .astralDarkNavigationBar()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isNewPlaylistSheetPresented = false
+                    }
+                    .foregroundColor(tokens.accent)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        if playlistEditor.createLocalPlaylist(name: newPlaylistName) != nil {
+                            isNewPlaylistSheetPresented = false
+                        }
+                    }
+                    .disabled(PlaylistEditingLogic.normalizedPlaylistName(newPlaylistName) == nil)
+                    .foregroundColor(tokens.accent)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
     }
 
     #if DEBUG
@@ -520,7 +795,7 @@ struct LibraryView: View {
                     }
                 }
 
-                entriesCollectionLayout(entries: feed.items)
+                entriesCollectionLayout(entries: displayedEntries)
 
                 collectionPagingFooter(feed: feed)
             }
@@ -737,10 +1012,57 @@ struct LibraryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            libraryOrganizationMenu(for: entry)
+        }
         .accessibilityLabel(
             "\(entry.title), \(entry.subtitle)\(entry.isPinned ? ", Pinned" : "")"
         )
         .accessibilityHint("Opens \(entry.title)")
+    }
+
+    @ViewBuilder
+    private func libraryOrganizationMenu(for entry: LibraryEntryItem) -> some View {
+        let pinned = libraryOrg.isPinned(entry.id)
+        Button {
+            libraryOrg.togglePin(for: entry.id)
+        } label: {
+            Label(pinned ? "Unpin" : "Pin to Top", systemImage: pinned ? "pin.slash" : "pin")
+        }
+
+        if libraryOrg.sortMode == .custom {
+            Button {
+                libraryOrg.moveItemUp(id: entry.id, in: displayedEntries)
+            } label: {
+                Label("Move Up", systemImage: "arrow.up")
+            }
+
+            Button {
+                libraryOrg.moveItemDown(id: entry.id, in: displayedEntries)
+            } label: {
+                Label("Move Down", systemImage: "arrow.down")
+            }
+        }
+
+        if let activeFolder = libraryOrg.activeFolder {
+            Button(role: .destructive) {
+                libraryOrg.remove(itemID: entry.id, fromFolderID: activeFolder.id)
+            } label: {
+                Label("Remove from \(activeFolder.name)", systemImage: "folder.badge.minus")
+            }
+        } else if !libraryOrg.folders.isEmpty {
+            Menu {
+                ForEach(libraryOrg.folders, id: \.id) { folder in
+                    Button {
+                        libraryOrg.assign(itemID: entry.id, toFolderID: folder.id)
+                    } label: {
+                        Label(folder.name, systemImage: "folder")
+                    }
+                }
+            } label: {
+                Label("Add to Folder", systemImage: "folder.badge.plus")
+            }
+        }
     }
 
     private func libraryEntryRow(_ entry: LibraryEntryItem) -> some View {
@@ -786,6 +1108,9 @@ struct LibraryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            libraryOrganizationMenu(for: entry)
+        }
         .accessibilityLabel(
             "\(entry.title), \(entry.subtitle)\(entry.isPinned ? ", Pinned" : "")"
         )

@@ -36,6 +36,7 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             "Version/\(os.majorVersion).\(os.minorVersion) Safari/605.1.15"
     }()
     let view: WKWebView
+    private(set) var instanceID = UUID()
     let channel = PageChannel()
     let site: Site
     private let script: String
@@ -142,6 +143,11 @@ final class ProviderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func invalidateRequests() { requestScope &+= 1 }
+
+    func accountChanged() {
+        instanceID = UUID()
+        invalidateRequests()
+    }
 
     func checkRequestScope(_ scope: Int) throws {
         try Task.checkCancellation()

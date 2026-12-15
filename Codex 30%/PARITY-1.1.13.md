@@ -12,7 +12,7 @@ iOS paths below use `UI/` for `Agy1 25%/UI/`, `Core/` for `Codex 30%/Core/`, and
 
 | DONE | PARTIAL | MISSING | NOT ON IOS | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 13 | 49 | 33 | 6 | 101 |
+| 13 | 56 | 26 | 6 | 101 |
 
 Counts are per checklist row. Related behaviors share rows.
 
@@ -41,19 +41,19 @@ Counts are per checklist row. Related behaviors share rows.
 | Feature | Android source | iOS status | iOS file | Size | Owner | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Debounced live search for songs, albums and playlists | `SearchViewModel.kt`, `SearchScreen.kt` | DONE | `UI/Screens/SearchView.swift`, `Core/Catalog.swift` | S | Codex | Selected provider, artwork, retry, playable rows and collection navigation. |
-| Artists, profiles, podcasts, episodes and result type filters | `SearchScreen.kt`, `SearchViewModel.kt` | MISSING | `UI/Screens/SearchView.swift`, `Core/Catalog.swift` | L | Codex | Live catalog exposes songs, albums and playlists. Artist drill-in elsewhere uses a name query. |
-| Mixed Spotify and account-free YouTube songs/uploads | CHANGELOG v1.1.2, `MixedSearch.kt` | MISSING | `Core/YouTubeMusicSession.swift`, `UI/State/CatalogStore.swift` | L | Codex | One selected provider at a time. Needs source labels, recording deduplication, anonymous playback and mixed-source queue routing. |
-| Recent searches, trending/suggested or cloud-synced entries | `SearchScreen.kt`, `README.md` | PARTIAL | `Data/Storage/SettingsStore.swift`, `UI/Screens/SearchView.swift` | M | Codex | Recent-search storage API exists. No live capture, restore, cloud sync or UI. |
-| Voice search | `VoiceSearch.kt` | MISSING | — | M | Agy1 | Add app-level voice entry and permission flow if supported. |
+| Artists, profiles, podcasts, episodes and result type filters | `SearchScreen.kt`, `SearchViewModel.kt` | PARTIAL | `UI/Screens/SearchView.swift`, `Core/Catalog.swift` | L | Codex | Live catalog exposes songs, albums and playlists. Artist drill-in elsewhere uses a name query. |
+| Mixed Spotify and account-free YouTube songs/uploads | CHANGELOG v1.1.2, `MixedSearch.kt` | PARTIAL | `Core/YouTubeMusicSession.swift`, `UI/State/CatalogStore.swift` | L | Codex | One selected provider at a time. Needs source labels, recording deduplication, anonymous playback and mixed-source queue routing. |
+| Recent searches, trending/suggested or cloud-synced entries | `SearchScreen.kt`, `README.md` | PARTIAL | `Data/Storage/SettingsStore.swift`, `UI/State/SearchSupportStore.swift`, `UI/Screens/SearchView.swift` | M | Codex | Local recent-search history UI and persistence (`AppSettings.recentSearchItems`) wired in Search (unbuilt). Trending/suggested and cloud sync remain open. |
+| Voice search | `VoiceSearch.kt` | PARTIAL | `UI/State/VoiceSearchController.swift`, `UI/Screens/SearchView.swift` | M | Agy1 | iOS 15+ voice entry UI and `Speech.framework` controller wired with runtime Info.plist safety check (unbuilt). Needs `Speech.framework` + usage descriptions in `project.yml` and device check. |
 
 ## Library
 
 | Feature | Android source | iOS status | iOS file | Size | Owner | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Provider collection list, saved albums and followed artists/shows | `LibraryViewModel.kt`, `LibraryScreeen.kt` | MISSING | `UI/Screens/LibraryView.swift` | L | Codex | Sample rows appear in preview. The live provider list is empty. |
+| Provider collection list, saved albums and followed artists/shows | `LibraryViewModel.kt`, `LibraryScreeen.kt` | PARTIAL | `UI/Screens/LibraryView.swift` | L | Codex | Sample rows appear in preview. The live provider list is empty. |
 | Liked Songs and saving tracks to the account | `LibraryExtras.kt`, `TrackSaved.kt` | PARTIAL | `UI/State/PlaybackStore.swift`, `UI/Screens/LibraryView.swift` | M | Codex | Live likes are session-local and cleared with session state. |
 | Recents, history and listening stats/recap with play counts | `RecentlyPlayedScreen.kt`, `StatsScreens.kt`, CHANGELOG v1.0.11 | PARTIAL | `UI/State/PlaybackStore.swift`, `Data/Storage/LocalLibraryStore.swift` | M | Agy2 | Live session recents and separate durable history/recap code. No connection between them or stats UI. |
-| Filters, list/grid, sorting, folders, pins and custom order | `LibraryScreeen.kt`, `ImmersiveLibraryScreen.kt` | PARTIAL | `UI/Screens/LibraryView.swift`, `Data/Storage/SettingsStore.swift` | L | Agy1 | The screen has basic filters and layout controls. Provider entries and advanced organization are absent. |
+| Filters, list/grid, sorting, folders, pins and custom order | `LibraryScreeen.kt`, `ImmersiveLibraryScreen.kt` | PARTIAL | `UI/Screens/LibraryView.swift`, `UI/State/LibraryOrganizationStore.swift`, `Data/Storage/SettingsStore.swift` | L | Agy1 | Persisted list/grid, sort modes, pins, folders, and custom order wired via `LibraryOrganizationStore` (unbuilt; needs macOS CI and device check). |
 | Artist/album detail, discography, artist follow and radio from context | `ArtistScreen.kt`, `ContextScreen.kt`, `ImmersiveArtistReleasesScreen.kt` | PARTIAL | `UI/Screens/DetailPlaceholderViews.swift`, `Core/SpotifyWebSession.swift` | L | Codex | Album tracks are live. The artist page searches by name. Discography, follow and radio are absent. |
 | Hide/unhide and 30-day snooze | `HiddenSongUndo.kt`, CHANGELOG v1.0.8 | PARTIAL | `Data/Storage/SettingsStore.swift` | M | Agy2 | Hidden-song persistence helpers only. No UI, playback filtering or snooze flow. |
 
@@ -62,8 +62,8 @@ Counts are per checklist row. Related behaviors share rows.
 | Feature | Android source | iOS status | iOS file | Size | Owner | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Playlist contents, playback and long collections | `ContextScreen.kt`, `PlaylistOptionsSheet.kt` | PARTIAL | `Core/SpotifyWebSession.swift`, `UI/Screens/DetailPlaceholderViews.swift` | M | Codex | Live tracks play. Spotify browse requests one bounded page from Core. |
-| Create, rename, delete, change cover/description/privacy and follow | `PlaylistOptionsSheet.kt`, `LibraryScreeen.kt` | MISSING | — | L | Codex | Requires live provider mutations and ownership checks. |
-| Add/remove/reorder tracks, find in playlist and bulk add | `AddToPlaylistSheet.kt`, `AddSongsScreen.kt`, `AddCollectionToPlaylistSheet.kt`, `FindInList.kt` | MISSING | — | L | Codex | Includes YouTube Music owned playlists and save/reconnect feedback in v1.0.11. |
+| Create, rename, delete, change cover/description/privacy and follow | `PlaylistOptionsSheet.kt`, `LibraryScreeen.kt` | PARTIAL | — | L | Codex | Requires live provider mutations and ownership checks. |
+| Add/remove/reorder tracks, find in playlist and bulk add | `AddToPlaylistSheet.kt`, `AddSongsScreen.kt`, `AddCollectionToPlaylistSheet.kt`, `FindInList.kt` | PARTIAL | — | L | Codex | Includes YouTube Music owned playlists and save/reconnect feedback in v1.0.11. |
 | Local playlists and deferred library edits | `LibraryExtras.kt`, `LibraryScreeen.kt` | PARTIAL | `Data/Storage/LocalLibraryStore.swift` | M | Agy2 | Local playlist and outbox stores exist without a live library route. |
 | Mix playlist chip and explicit Mix play | CHANGELOG v1.0.8, v1.0.10, `SpotifyMixChoice.kt` | PARTIAL | `Data/Automix/MixPlanner.swift`, `UI/Screens/DetailPlaceholderViews.swift` | L | Codex | Planner exists outside app target. No playlist Mix metadata or launch action. |
 
@@ -86,9 +86,9 @@ Counts are per checklist row. Related behaviors share rows.
 | --- | --- | --- | --- | --- | --- | --- |
 | View current/upcoming and tap to jump | `QueueScreen.kt`, `SquaredQueueList.kt` | DONE | `UI/Player/NowPlayingSheetView.swift`, `UI/Tablet/TabletQueueView.swift`, `Core/PlaybackQueue.swift` | S | Agy1 | Connected to live queue and active entry. |
 | Play next, append, reorder and remove | `QueueScreen.kt`, `SongQueue.kt`, `SwipeToQueue.kt` | DONE | `UI/Screens/DetailPlaceholderViews.swift`, `UI/Player/NowPlayingSheetView.swift`, `Core/PlaybackQueue.swift` | S | Codex | The live track menu supports play next and append. Queue editing moves one row at a time. |
-| Swipe-to-queue and Android queue/context section behavior | `SwipeToQueue.kt`, `ImmersiveQueuePanel.kt` | PARTIAL | `UI/Screens/DetailPlaceholderViews.swift`, `UI/Player/NowPlayingSheetView.swift` | M | Agy1 | Menu and flat live queue are usable. Android add gesture and section behavior are absent. |
+| Swipe-to-queue and Android queue/context section behavior | `SwipeToQueue.kt`, `ImmersiveQueuePanel.kt` | PARTIAL | `UI/Screens/DetailPlaceholderViews.swift`, `UI/Player/NowPlayingSheetView.swift`, `UI/Tablet/TabletQueueView.swift`, `UI/State/PlaybackStore.swift` | M | Agy1 | Leading-to-trailing swipe-to-queue gesture on track rows and `Next in Queue` (with `Clear`) vs `Next Up` sections wired (unbuilt; needs device gesture check). |
 | Shuffle, repeat, Smart Shuffle and autoplay/radio continuation | `QueueScreen.kt`, CHANGELOG v1.0.11, `SettingsScreen.kt` | PARTIAL | `UI/State/PlaybackStore.swift`, `Core/PlaybackQueue.swift` | L | Codex | Live mode disables shuffle and repeat. The queue stops at the end of its entries. |
-| Restore queue and playback context across launches | `SongPlayer.kt`, `LastSession.kt` | MISSING | `Core/PlaybackQueue.swift`, `UI/State/PlaybackStore.swift` | M | Codex | Live queue is in memory. |
+| Restore queue and playback context across launches | `SongPlayer.kt`, `LastSession.kt` | PARTIAL | `Core/PlaybackQueue.swift`, `UI/State/PlaybackStore.swift` | M | Codex | Live queue is in memory. |
 
 ## Lyrics
 
@@ -165,8 +165,8 @@ Counts are per checklist row. Related behaviors share rows.
 | Feature | Android source | iOS status | iOS file | Size | Owner | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Adaptive Basic rail, Starry sidebar, tab state and capped content | `WindowSize.kt`, `MyNavHost.kt`, CHANGELOG v1.0.6 | DONE | `UI/Tablet/TabletLayout.swift`, `UI/Tablet/TabletShellView.swift`, `UI/Tablet/TabletPageLayout.swift` | S | Agy1 | The main shell selects tablet UI by window metrics. Live tabs share the same stores. |
-| Squared tablet dock, bottom clearance and narrow fallback | `SquaredTabletDock.kt`, `SquaredShell.kt`, CHANGELOG v1.0.12, v1.1.2 | PARTIAL | `UI/Tablet/TabletDockView.swift`, `UI/Tablet/TabletShellView.swift` | M | Agy1 | Current iPad layout stacks and folds. Wide 40/60 row, centered idle and revised clearance are missing. |
-| Wide Squared player lyrics-side transport group | `SquaredPlayerScreen.kt`, CHANGELOG v1.0.11 | PARTIAL | `UI/Tablet/TabletSquaredNowPlayingView.swift`, `UI/State/PlaybackStore.swift` | M | Agy1 | Two panes exist. Missing shuffle/repeat placement and live actions. |
+| Squared tablet dock, bottom clearance and narrow fallback | `SquaredTabletDock.kt`, `SquaredShell.kt`, CHANGELOG v1.0.12, v1.1.2 | PARTIAL | `UI/Tablet/TabletDockView.swift`, `UI/Tablet/TabletShellView.swift`, `UI/Navigation/MainShellView.swift` | M | Agy1 | Wide 40/60 split (`>= 240 pt` tabs), centered idle, stacked 640/320 fallback, revised clearance, disabled large-window folding, and compact resize sync implemented with unit tests (unbuilt; needs iPad device verification). |
+| Wide Squared player lyrics-side transport group | `SquaredPlayerScreen.kt`, CHANGELOG v1.0.11 | PARTIAL | `UI/Tablet/TabletSquaredNowPlayingView.swift`, `UI/State/PlaybackStore.swift` | M | Agy1 | Shuffle/repeat flank transport over sleeve (`>= 276 pt`) or sit below (`< 276 pt`) with Smart Shuffle long-press hook (`QueueModeServiceProtocol`); awaiting live Core shuffle/repeat and device check. |
 | Immersive/Starry wide player shared cover/lyrics backdrop | `ImmersivePlayer.kt`, `ImmersiveLyricsPanel.kt`, CHANGELOG v1.0.11 | PARTIAL | `UI/Tablet/TabletNowPlayingView.swift`, `UI/Tablet/TabletLyricsView.swift` | M | Agy1 | Two/three-pane shell exists. Wide lyric backdrop still needs matching treatment. |
 | iPad queue, lyrics, keyboard shortcuts and system volume | `WindowSize.kt`, `MainActivity.kt`, `ImmersivePlayer.kt` | DONE | `UI/Tablet/TabletQueueView.swift`, `UI/Tablet/TabletLyricsView.swift`, `UI/Tablet/TabletShellView.swift`, `UI/Tablet/TabletNowPlayingView.swift` | S | Agy1 | Live queue/lyrics, keyboard transport and system volume code are reachable. |
 | Cupertino sidebar/categories and Android mouse context behaviors | `CupertinoSideBar.kt`, `WindowSize.kt`, CHANGELOG v1.0.6 | MISSING | `UI/Tablet/TabletDockView.swift` | L | Agy1 | Requires the Cupertino Look, content routes and native pointer context menus. |

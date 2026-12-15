@@ -1217,11 +1217,21 @@ struct TabletSquaredNowPlayingView: View {
             isDisabled: isDisabled,
             accessibilityLabel: playback.isShuffled ? "Shuffle on" : "Shuffle off",
             accessibilityValue: playback.isShuffled ? "On" : "Off",
-            accessibilityHint: hint
+            accessibilityHint: playback.supportsSmartShuffle
+                ? "Toggles shuffle playback. Long press for Smart Shuffle."
+                : hint
         ) {
             registerOutsideInteraction()
             playback.toggleShuffle()
         }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .onEnded { _ in
+                    guard playback.supportsSmartShuffle, !isDisabled else { return }
+                    registerOutsideInteraction()
+                    playback.toggleSmartShuffle()
+                }
+        )
     }
 
     /// Repeat disc matching Android `CardToggle` (`SquaredPlayerScreen.kt:3018-3023,3103-3148`).

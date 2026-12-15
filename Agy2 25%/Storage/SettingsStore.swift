@@ -41,7 +41,7 @@ public enum PreferenceSuite: String, CaseIterable, Codable, Equatable, Hashable,
     public var deviceLocalKeys: Set<String> {
         switch self {
         case .myspotiPrefs:
-            return ["SetupDone", "LoggedIn"]
+            return ["SetupDone", "LoggedIn", "active_storage_account"]
         default:
             return []
         }
@@ -739,25 +739,43 @@ public enum LyricsSourceCatalog {
     public static let all: [String] = defaultOn + optIn
 }
 
-/// Hidden song metadata stored under `HiddenSongs.songs` (matches Android JSON keys).
+/// Hidden song metadata stored under `HiddenSongs.songs` (matches Android JSON keys, including
+/// optional 30-day snooze timestamp `until` in epoch milliseconds; `0` means permanently hidden).
 public struct HiddenSong: Codable, Equatable, Identifiable, Sendable {
+    public static let thirtyDaysMs: Int64 = 30 * 24 * 60 * 60 * 1_000
+
     public let id: String
     public let title: String
     public let artist: String
     public let cover: String
+    public let snoozedUntilMs: Int64
+
+    /// Returns `true` when this entry is permanently hidden (`snoozedUntilMs == 0`) or its snooze
+    /// window has not yet expired at `nowMs`.
+    public func isActive(atMs nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        snoozedUntilMs == 0 || nowMs < snoozedUntilMs
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
         case title
         case artist
         case cover
+        case snoozedUntilMs = "until"
     }
 
-    public init(id: String, title: String, artist: String, cover: String = "") {
+    public init(
+        id: String,
+        title: String,
+        artist: String,
+        cover: String = "",
+        snoozedUntilMs: Int64 = 0
+    ) {
         self.id = id
         self.title = title
         self.artist = artist
         self.cover = cover
+        self.snoozedUntilMs = max(0, snoozedUntilMs)
     }
 
     public init(from decoder: Decoder) throws {
@@ -766,6 +784,7 @@ public struct HiddenSong: Codable, Equatable, Identifiable, Sendable {
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.artist = (try? c.decodeIfPresent(String.self, forKey: .artist)) ?? ""
         self.cover = (try? c.decodeIfPresent(String.self, forKey: .cover)) ?? ""
+        self.snoozedUntilMs = max(0, (try? c.decodeIfPresent(Int64.self, forKey: .snoozedUntilMs)) ?? 0)
     }
 }
 
@@ -1385,28 +1404,66 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
     // MARK: - Hidden Songs & Recent Searches
 
     public var hiddenSongs: [HiddenSong] {
+        activeHiddenSongs()
+    }
+
+    /// Returns all currently active hidden/snoozed songs at `nowMs`.
+    public func activeHiddenSongs(atMs nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> [HiddenSong] {
+        rawHiddenSongs().filter { $0.isActive(atMs: nowMs) }
+    }
+
+    public func isSongHidden(
+        trackId: String,
+        atMs nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> Bool {
+        guard !trackId.isEmpty else { return false }
+        return activeHiddenSongs(atMs: nowMs).contains { $0.id == trackId }
+    }
+
+    public func hideSong(_ song: HiddenSong) {
+        guard !song.id.isEmpty else { return }
+        var list = rawHiddenSongs().filter { $0.id != song.id }
+        list.insert(song, at: 0)
+        saveHiddenSongs(list)
+    }
+
+    /// Hides or 30-day snoozes a song, pruning any expired snoozes at `nowMs`.
+    public func hideSong(
+        id: String,
+        title: String,
+        artist: String,
+        cover: String = "",
+        snooze30Days: Bool,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        guard !id.isEmpty else { return }
+        let until = snooze30Days ? (nowMs + HiddenSong.thirtyDaysMs) : 0
+        let entry = HiddenSong(id: id, title: title, artist: artist, cover: cover, snoozedUntilMs: until)
+        var list = activeHiddenSongs(atMs: nowMs).filter { $0.id != id }
+        list.insert(entry, at: 0)
+        saveHiddenSongs(list)
+    }
+
+    public func unhideSong(trackId: String) {
+        saveHiddenSongs(rawHiddenSongs().filter { $0.id != trackId })
+    }
+
+    /// Removes expired 30-day snoozes from disk if any have elapsed at `nowMs`.
+    public func pruneExpiredSnoozes(atMs nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        let all = rawHiddenSongs()
+        let active = all.filter { $0.isActive(atMs: nowMs) }
+        if active.count != all.count {
+            saveHiddenSongs(active)
+        }
+    }
+
+    private func rawHiddenSongs() -> [HiddenSong] {
         guard let raw = store.string(forKey: "songs", in: .hiddenSongs),
               let data = raw.data(using: .utf8),
               let list = try? JSONDecoder().decode([HiddenSong].self, from: data) else {
             return []
         }
         return list
-    }
-
-    public func isSongHidden(trackId: String) -> Bool {
-        guard !trackId.isEmpty else { return false }
-        return hiddenSongs.contains { $0.id == trackId }
-    }
-
-    public func hideSong(_ song: HiddenSong) {
-        guard !song.id.isEmpty else { return }
-        var list = hiddenSongs.filter { $0.id != song.id }
-        list.insert(song, at: 0)
-        saveHiddenSongs(list)
-    }
-
-    public func unhideSong(trackId: String) {
-        saveHiddenSongs(hiddenSongs.filter { $0.id != trackId })
     }
 
     private func saveHiddenSongs(_ songs: [HiddenSong]) {

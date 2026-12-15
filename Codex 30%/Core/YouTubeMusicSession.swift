@@ -20,7 +20,11 @@ final class YouTubeMusicSession {
     let page: ProviderPage
     private var metadata: (generation: Int, version: String, language: String, country: String)?
 
-    init(dataStore: WKWebsiteDataStore) {
+    let anonymous: Bool
+    private(set) var accountID: String?
+
+    init(dataStore: WKWebsiteDataStore, anonymous: Bool = false) {
+        self.anonymous = anonymous
         page = ProviderPage(site: .youtubeMusic, dataStore: dataStore, bridgeScript: """
         (() => {
             const post = message => window.__mspHostPost(JSON.stringify(message));
@@ -82,7 +86,8 @@ final class YouTubeMusicSession {
                 if (!version) return false;
                 post({
                     type: "ready", signedIn: config.get("LOGGED_IN") === true,
-                    clientVersion: version, hl: config.get("HL"), gl: config.get("GL")
+                    clientVersion: version, hl: config.get("HL"), gl: config.get("GL"),
+                    accountID: config.get("LOGGED_IN") === true ? config.get("DATASYNC_ID") : null
                 });
                 return true;
             };
@@ -95,7 +100,8 @@ final class YouTubeMusicSession {
         """)
         page.channel.event = { [weak self] message in
             guard let self, message["type"] as? String == "ready" else { return }
-            if message["signedIn"] as? Bool == true,
+            self.accountID = self.anonymous ? nil : message["accountID"] as? String
+            if self.anonymous || message["signedIn"] as? Bool == true,
                let version = message["clientVersion"] as? String, !version.isEmpty {
                 self.metadata = (self.page.channel.generation, version,
                     message["hl"] as? String ?? "en", message["gl"] as? String ?? "US")
@@ -106,8 +112,10 @@ final class YouTubeMusicSession {
     }
 
     var isSignedIn: Bool {
-        page.channel.ready && metadata?.generation == page.channel.generation
+        !anonymous && canUsePlayer
     }
+
+    var canUsePlayer: Bool { page.channel.ready && metadata?.generation == page.channel.generation }
 
     func search(_ term: String) async throws -> [CatalogSong] {
         CatalogRead.youtubeRows(try await searchResponse(term))
@@ -122,7 +130,7 @@ final class YouTubeMusicSession {
         return (CatalogRead.youtubeRows(response), CatalogRead.youtubeCollections(response))
     }
 
-    private func searchResponse(_ term: String) async throws -> CatalogRead.Object {
+    func searchResponse(_ term: String) async throws -> CatalogRead.Object {
         let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return [:] }
         return try await read(endpoint: "search") { session in
@@ -133,22 +141,30 @@ final class YouTubeMusicSession {
     }
 
     func browse(_ collection: CatalogCollection) async throws -> [CatalogSong] {
-        let prefix = "ytmusic:" + collection.kind.rawValue + ":"
-        guard collection.uri.hasPrefix(prefix) else { throw CatalogFailure.malformed }
-        let id = String(collection.uri.dropFirst(prefix.count))
-        guard !id.isEmpty else { throw CatalogFailure.malformed }
-        let browseID = collection.kind == .playlist && !id.hasPrefix("VL") ? "VL" + id : id
-        return try await browse(id: browseID)
+        let scope = page.requestScope
+        var songs: [CatalogSong] = []
+        var cursor: CollectionCursor?
+        repeat {
+            try page.checkRequestScope(scope)
+            let batch = try await collectionPage(collection, cursor: cursor)
+            songs.append(contentsOf: batch.items)
+            cursor = batch.next
+        } while cursor != nil
+        return songs
     }
 
-    /// First page of songs for a provider browse ID, such as a playlist or album.
-    func browse(id: String) async throws -> [CatalogSong] {
+    func browseResponse(_ id: String, continuation: String? = nil) async throws -> CatalogRead.Object {
         guard !id.isEmpty, id.utf8.count <= 512 else { throw CatalogFailure.malformed }
         return try await read(endpoint: "browse") { session in
-            try await CatalogRead.youtubeBrowse(id, version: session.version,
+            try await CatalogRead.youtubeRequest("browse", version: session.version,
                 cookie: session.cookie, authorization: session.authorization, userAgent: session.userAgent,
-                language: session.language, country: session.country)
+                language: session.language, country: session.country,
+                payload: continuation.map { ["continuation": $0] } ?? ["browseId": id])
         }
+    }
+
+    func browse(id: String) async throws -> [CatalogSong] {
+        CatalogRead.youtubeRows(try await browseResponse(id), deduplicate: false)
     }
 
     func track(id: String) async throws -> CatalogSong? {
@@ -186,10 +202,6 @@ final class YouTubeMusicSession {
         guard let metadata, page.channel.ready, metadata.generation == page.channel.generation else {
             throw CatalogFailure.signedOut
         }
-        let store = page.view.configuration.websiteDataStore.httpCookieStore
-        let all: [HTTPCookie] = await withCheckedContinuation { continuation in
-            store.getAllCookies { continuation.resume(returning: $0) }
-        }
         try Task.checkCancellation()
         let agent: String = try await withCheckedThrowingContinuation { continuation in
             page.view.evaluateJavaScript("navigator.userAgent") { value, error in
@@ -198,6 +210,15 @@ final class YouTubeMusicSession {
                 else { continuation.resume(throwing: CatalogFailure.malformed) }
             }
         }
+        guard page.channel.generation == metadata.generation else { throw PageChannel.Failure.reloaded }
+        if anonymous {
+            return (metadata.generation, metadata.version, "", "", agent, metadata.language, metadata.country)
+        }
+        let store = page.view.configuration.websiteDataStore.httpCookieStore
+        let all: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.getAllCookies { continuation.resume(returning: $0) }
+        }
+        try Task.checkCancellation()
         guard page.channel.generation == metadata.generation else { throw PageChannel.Failure.reloaded }
         let now = Date()
         let path = "/youtubei/v1/" + endpoint
@@ -220,6 +241,56 @@ final class YouTubeMusicSession {
         let digest = Insecure.SHA1.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
         return (metadata.generation, metadata.version, header, "SAPISIDHASH \(seconds)_\(digest)",
                 agent, metadata.language, metadata.country)
+    }
+
+    func youtubePlaylists(editableOnly: Bool) async throws -> [CatalogCollection] {
+        guard !anonymous else { throw CoreProviderFailure.libraryUnavailable }
+        let scope = page.requestScope
+        var result: [CatalogCollection] = []
+        var seen = Set<String>()
+        var cursors = Set<String>()
+        var token: String?
+        repeat {
+            try page.checkRequestScope(scope)
+            let root = try await browseResponse("FEmusic_liked_playlists", continuation: token)
+            guard root["contents"] != nil || root["continuationContents"] != nil ||
+                    root["onResponseReceivedActions"] != nil else { throw CatalogFailure.malformed }
+            for playlist in CatalogRead.youtubeLibraryLists(root, editableOnly: editableOnly) {
+                if seen.insert(playlist.uri).inserted { result.append(playlist) }
+            }
+            token = CatalogRead.continuation(root)
+            if let token, !cursors.insert(token).inserted { throw CatalogFailure.malformed }
+        } while token != nil
+        return result
+    }
+
+    func addVideos(_ videos: [String], playlistID: String, scope: Int) async throws {
+        guard !anonymous else { throw CoreProviderFailure.libraryUnavailable }
+        let endpoint = "browse/edit_playlist"
+        let generation = page.channel.generation
+        for (index, video) in videos.enumerated() {
+            do {
+                try page.checkRequestScope(scope)
+                let auth = try await credentials(endpoint: endpoint)
+                try page.checkRequestScope(scope)
+                guard auth.generation == generation else { throw PageChannel.Failure.reloaded }
+                let action = ["action": "ACTION_ADD_VIDEO", "addedVideoId": video]
+                let answer = try await CatalogRead.youtubeRequest(endpoint, version: auth.version,
+                    cookie: auth.cookie, authorization: auth.authorization, userAgent: auth.userAgent,
+                    language: auth.language, country: auth.country,
+                    payload: ["playlistId": playlistID, "actions": [action]])
+                try page.checkRequestScope(scope)
+                guard page.channel.generation == generation, CatalogRead.youtubeAdded(answer, video: video) else {
+                    throw CoreProviderFailure.libraryChangeUnconfirmed
+                }
+            } catch {
+                try Task.checkCancellation()
+                if index > 0 || page.requestScope != scope || CoreProviderFailure.from(error) == .timedOut {
+                    throw CoreProviderFailure.libraryChangeUnconfirmed
+                }
+                throw error
+            }
+        }
     }
 
     func playbackState() async throws -> PlaybackState? {

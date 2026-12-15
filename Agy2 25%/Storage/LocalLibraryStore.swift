@@ -109,6 +109,17 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
         let additions: [String: [LocalPlaylistItem]]
     }
 
+    private struct LegacyV0Envelope: Codable {
+        let playlists: [LocalPlaylist]?
+        let additions: [String: [LocalPlaylistItem]]?
+    }
+
+    private enum DecodeOutcome {
+        case loaded(Envelope, needsMigrationSave: Bool)
+        case newerSchema(Int)
+        case corrupt
+    }
+
     private let fileURL: URL
     private let fileManager: FileManager
     private let lock = NSLock()
@@ -121,6 +132,15 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
     public init(directories: StorageDirectories, fileManager: FileManager = .default) {
         self.fileURL = directories.localPlaylistsFile
         self.fileManager = fileManager
+    }
+
+    /// `true` when `local_playlists.json` could not be loaded (e.g. written by a newer schema
+    /// version or corrupt with no recoverable backup) and writes are paused to prevent data loss.
+    public var isLoadFailed: Bool {
+        lock.withSync {
+            ensureLoadedLocked()
+            return loadFailed
+        }
     }
 
     public var playlists: [String: LocalPlaylist] {
@@ -153,9 +173,20 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Looks up a single device playlist by ID.
+    public func playlist(id: String) -> LocalPlaylist? {
+        lock.withSync {
+            ensureLoadedLocked()
+            return playlistsMap[id]
+        }
+    }
+
     @discardableResult
-    public func create(name: String) -> LocalPlaylist {
-        let playlist = LocalPlaylist(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+    public func create(name: String, items: [LocalPlaylistItem] = []) -> LocalPlaylist {
+        let playlist = LocalPlaylist(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            items: items
+        )
         mutate {
             playlistsMap[playlist.id] = playlist
         }
@@ -181,12 +212,17 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
     }
 
     public func addItem(_ item: LocalPlaylistItem, toPlaylist id: String) {
+        addItems([item], toPlaylist: id)
+    }
+
+    public func addItems(_ items: [LocalPlaylistItem], toPlaylist id: String) {
+        guard !items.isEmpty else { return }
         mutate {
             guard let existing = playlistsMap[id] else { return }
             playlistsMap[id] = LocalPlaylist(
                 id: existing.id,
                 name: existing.name,
-                items: existing.items + [item],
+                items: existing.items + items,
                 createdAt: existing.createdAt
             )
         }
@@ -201,6 +237,66 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
                 items: existing.items.filter { $0.key != key },
                 createdAt: existing.createdAt
             )
+        }
+    }
+
+    /// Reorders an item inside a local playlist by index. Out-of-bounds indices are ignored.
+    public func reorderItem(inPlaylist id: String, fromIndex: Int, toIndex: Int) {
+        mutate {
+            guard let existing = playlistsMap[id],
+                  existing.items.indices.contains(fromIndex) else { return }
+            var updated = existing.items
+            let moved = updated.remove(at: fromIndex)
+            let clampedTarget = max(0, min(toIndex, updated.count))
+            updated.insert(moved, at: clampedTarget)
+            playlistsMap[id] = LocalPlaylist(
+                id: existing.id,
+                name: existing.name,
+                items: updated,
+                createdAt: existing.createdAt
+            )
+        }
+    }
+
+    /// Returns `true` if the playlist already contains at least one entry with `uri`.
+    public func containsTrack(uri: String, inPlaylist id: String) -> Bool {
+        lock.withSync {
+            ensureLoadedLocked()
+            return playlistsMap[id]?.items.contains(where: { $0.uri == uri }) ?? false
+        }
+    }
+
+    /// Case-insensitive search across playlist names and their track metadata, ordered newest first.
+    public func searchPlaylists(query: String) -> [LocalPlaylist] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return list() }
+        return lock.withSync {
+            ensureLoadedLocked()
+            return playlistsMap.values
+                .filter { playlist in
+                    playlist.name.localizedCaseInsensitiveContains(needle)
+                        || playlist.items.contains {
+                            $0.title.localizedCaseInsensitiveContains(needle)
+                                || $0.artist.localizedCaseInsensitiveContains(needle)
+                                || $0.album.localizedCaseInsensitiveContains(needle)
+                        }
+                }
+                .sorted { $0.createdAt > $1.createdAt }
+        }
+    }
+
+    /// Case-insensitive search within a single playlist's items.
+    public func searchItems(inPlaylist id: String, query: String) -> [LocalPlaylistItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lock.withSync {
+            ensureLoadedLocked()
+            guard let items = playlistsMap[id]?.items else { return [] }
+            guard !needle.isEmpty else { return items }
+            return items.filter {
+                $0.title.localizedCaseInsensitiveContains(needle)
+                    || $0.artist.localizedCaseInsensitiveContains(needle)
+                    || $0.album.localizedCaseInsensitiveContains(needle)
+            }
         }
     }
 
@@ -232,18 +328,49 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
 
     private func ensureLoadedLocked() {
         guard !loaded else { return }
-        guard fileManager.fileExists(atPath: fileURL.path) else {
+        let backupURL = fileURL.appendingPathExtension("bak")
+
+        if !fileManager.fileExists(atPath: fileURL.path) {
+            if fileManager.fileExists(atPath: backupURL.path),
+               let bakData = try? Data(contentsOf: backupURL),
+               case .loaded(let envelope, _) = Self.decodeEnvelope(from: bakData) {
+                applyEnvelopeLocked(envelope)
+                persistLocked(createBackup: false)
+                return
+            }
             loaded = true
             loadFailed = false
             return
         }
-        guard let data = try? Data(contentsOf: fileURL),
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
-              envelope.version == Self.schemaVersion else {
-            // Preserve the unreadable or newer-schema file; do not allow subsequent edits to overwrite it.
+
+        guard let data = try? Data(contentsOf: fileURL) else {
             loadFailed = true
             return
         }
+
+        switch Self.decodeEnvelope(from: data) {
+        case .loaded(let envelope, let needsMigrationSave):
+            applyEnvelopeLocked(envelope)
+            if needsMigrationSave {
+                persistLocked(createBackup: true)
+            }
+        case .newerSchema:
+            // Preserve the newer-schema file; do not fall back to backup or overwrite it.
+            loadFailed = true
+        case .corrupt:
+            if fileManager.fileExists(atPath: backupURL.path),
+               let bakData = try? Data(contentsOf: backupURL),
+               case .loaded(let envelope, _) = Self.decodeEnvelope(from: bakData) {
+                applyEnvelopeLocked(envelope)
+                persistLocked(createBackup: false)
+            } else {
+                // Preserve the corrupt primary file rather than overwriting it with an empty store.
+                loadFailed = true
+            }
+        }
+    }
+
+    private func applyEnvelopeLocked(_ envelope: Envelope) {
         loaded = true
         loadFailed = false
         playlistsMap.removeAll()
@@ -253,19 +380,72 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
         additionsMap = envelope.additions.filter { !$0.value.isEmpty }
     }
 
+    private func persistLocked(createBackup: Bool) {
+        let envelope = Envelope(
+            version: Self.schemaVersion,
+            playlists: Array(playlistsMap.values),
+            additions: additionsMap
+        )
+        if let data = try? JSONEncoder().encode(envelope) {
+            try? SafeFileStore.writeDataSafely(data, to: fileURL, createBackup: createBackup, fileManager: fileManager)
+        }
+    }
+
+    private struct VersionProbe: Decodable {
+        let version: Int?
+    }
+
+    private static func decodeEnvelope(from data: Data) -> DecodeOutcome {
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .corrupt
+        }
+        let decoder = JSONDecoder()
+        if rawObject["version"] != nil {
+            guard let probe = try? decoder.decode(VersionProbe.self, from: data),
+                  let version = probe.version else {
+                return .corrupt
+            }
+            if version > schemaVersion {
+                return .newerSchema(version)
+            }
+            if version < 0 {
+                return .corrupt
+            }
+        }
+        if let envelope = try? decoder.decode(Envelope.self, from: data) {
+            if envelope.version == schemaVersion {
+                return .loaded(envelope, needsMigrationSave: false)
+            }
+            if envelope.version == 0 {
+                let migrated = Envelope(
+                    version: schemaVersion,
+                    playlists: envelope.playlists,
+                    additions: envelope.additions
+                )
+                return .loaded(migrated, needsMigrationSave: true)
+            }
+            return .corrupt
+        }
+        // Legacy v0 schema: no "version" field, at least one of "playlists" or "additions".
+        if rawObject["version"] == nil,
+           rawObject["playlists"] != nil || rawObject["additions"] != nil,
+           let legacy = try? decoder.decode(LegacyV0Envelope.self, from: data) {
+            let migrated = Envelope(
+                version: schemaVersion,
+                playlists: legacy.playlists ?? [],
+                additions: legacy.additions ?? [:]
+            )
+            return .loaded(migrated, needsMigrationSave: true)
+        }
+        return .corrupt
+    }
+
     private func mutate(_ change: () -> Void) {
         let didMutate: Bool = lock.withSync {
             ensureLoadedLocked()
             guard loaded && !loadFailed else { return false }
             change()
-            let envelope = Envelope(
-                version: Self.schemaVersion,
-                playlists: Array(playlistsMap.values),
-                additions: additionsMap
-            )
-            if let data = try? JSONEncoder().encode(envelope) {
-                try? SafeFileStore.writeDataSafely(data, to: fileURL, createBackup: true, fileManager: fileManager)
-            }
+            persistLocked(createBackup: true)
             return true
         }
         if didMutate {
@@ -289,6 +469,7 @@ public final class LocalPlaylistsStore: ObservableObject, @unchecked Sendable {
 /// Where a recorded listen originated.
 public enum ListenSource: String, Codable, Equatable, Hashable, Sendable {
     case spotify = "SPOTIFY"
+    case youtubeMusic = "YOUTUBE_MUSIC"
     case download = "DOWNLOAD"
     case local = "LOCAL"
 }
@@ -490,7 +671,9 @@ public struct TimeListenedSummary: Equatable, Sendable {
 /// On-device listening history (`listen_history.jsonl`), incremental stats cache (`listen_stats.json`),
 /// and per-account parking/claiming (`listen-history/<key>.jsonl`).
 /// Nothing is reported externally.
-public final class ListenHistoryStore: @unchecked Sendable {
+public final class ListenHistoryStore: ObservableObject, @unchecked Sendable {
+    public let objectWillChange = ObservableObjectPublisher()
+
     public static let minPlayedMs: Int64 = 30_000
 
     private struct AggItem: Codable {
@@ -593,14 +776,14 @@ public final class ListenHistoryStore: @unchecked Sendable {
               let line = String(data: data, encoding: .utf8) else {
             return
         }
-        lock.withSync {
+        let recorded: Bool = lock.withSync {
             // Load or rebuild prior stats BEFORE appending the new listen so missing stats
             // do not count the newly appended listen twice.
             var stats = loadOrBuildStatsLocked(timeZone: timeZone)
             do {
                 try SafeFileStore.appendLine(line, to: directories.listenHistoryFile, fileManager: fileManager)
             } catch {
-                return
+                return false
             }
             if cachedHistory != nil {
                 cachedHistory?.append(listen)
@@ -608,11 +791,92 @@ public final class ListenHistoryStore: @unchecked Sendable {
             stats.add(listen, dateKey: Self.dateKey(forMs: listen.atMs, timeZone: timeZone))
             cachedStats = stats
             saveStatsLocked(stats)
+            return true
+        }
+        if recorded {
+            notifyChange()
         }
     }
 
     public func all() -> [ListenRecord] {
         lock.withSync { allLocked() }
+    }
+
+    /// Returns listens ordered newest-first, optionally deduplicated by track key.
+    public func recent(limit: Int = 50, deduplicateByKey: Bool = false) -> [ListenRecord] {
+        guard limit > 0 else { return [] }
+        return lock.withSync {
+            let newestFirst = allLocked().reversed()
+            if !deduplicateByKey {
+                return Array(newestFirst.prefix(limit))
+            }
+            var seen: Set<String> = []
+            var result: [ListenRecord] = []
+            result.reserveCapacity(min(limit, newestFirst.count))
+            for item in newestFirst {
+                let dedupeKey = item.key.isEmpty ? "\(item.title)\u{0000}\(item.artist)" : item.key
+                if seen.insert(dedupeKey).inserted {
+                    result.append(item)
+                    if result.count >= limit { break }
+                }
+            }
+            return result
+        }
+    }
+
+    /// Returns the number of recorded listens matching `key`.
+    public func playCount(forKey key: String) -> Int {
+        guard !key.isEmpty else { return 0 }
+        return lock.withSync {
+            allLocked().reduce(0) { $0 + ($1.key == key ? 1 : 0) }
+        }
+    }
+
+    /// Removes matching listen entries and rebuilds cached stats. Returns `true` if any entry was removed.
+    @discardableResult
+    public func remove(atMs: Int64, key: String, timeZone: TimeZone = .current) -> Bool {
+        let removed: Bool = lock.withSync {
+            let current = allLocked()
+            let remaining = current.filter { !($0.atMs == atMs && $0.key == key) }
+            guard remaining.count != current.count else { return false }
+
+            if remaining.isEmpty {
+                try? fileManager.removeItem(at: directories.listenHistoryFile)
+                try? fileManager.removeItem(at: directories.listenStatsFile)
+                cachedHistory = []
+                cachedStats = StatsSnapshot()
+                return true
+            }
+
+            let encoder = JSONEncoder()
+            let lines: [String] = remaining.compactMap { item in
+                guard let data = try? encoder.encode(item) else { return nil }
+                return String(data: data, encoding: .utf8)
+            }
+            let payload = lines.joined(separator: "\n") + "\n"
+            do {
+                try SafeFileStore.writeTextSafely(payload, to: directories.listenHistoryFile, fileManager: fileManager)
+            } catch {
+                return false
+            }
+            cachedHistory = remaining
+            var rebuilt = StatsSnapshot()
+            for item in remaining {
+                rebuilt.add(item, dateKey: Self.dateKey(forMs: item.atMs, timeZone: timeZone))
+            }
+            cachedStats = rebuilt
+            saveStatsLocked(rebuilt)
+            return true
+        }
+        if removed {
+            notifyChange()
+        }
+        return removed
+    }
+
+    /// The account key currently stamped on active listen history, if any.
+    public var currentOwner: String? {
+        lock.withSync { readOwnerLocked() }
     }
 
     public func clear() {
@@ -623,50 +887,63 @@ public final class ListenHistoryStore: @unchecked Sendable {
             try? fileManager.removeItem(at: directories.listenStatsFile)
             try? fileManager.removeItem(at: directories.listenHistoryOwnerFile)
         }
+        notifyChange()
     }
 
     // MARK: - Per-account parking & claiming
 
     public func park(accountKey: String?) {
-        lock.withSync {
+        let didPark: Bool = lock.withSync {
             let owner = readOwnerLocked() ?? accountKey ?? "unclaimed-\(Int64(Date().timeIntervalSince1970 * 1000))"
             if fileManager.fileExists(atPath: directories.listenHistoryFile.path) {
                 guard moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner)) else {
-                    return
+                    return false
                 }
             }
             try? fileManager.removeItem(at: directories.listenHistoryOwnerFile)
             try? fileManager.removeItem(at: directories.listenStatsFile)
             cachedHistory = nil
             cachedStats = nil
+            return true
+        }
+        if didPark {
+            notifyChange()
         }
     }
 
     public func claim(accountKey: String) {
-        lock.withSync {
+        let trimmed = accountKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let didChange: Bool = lock.withSync {
             let owner = readOwnerLocked()
-            if owner == accountKey { return }
+            if owner == trimmed { return false }
             if let owner, fileManager.fileExists(atPath: directories.listenHistoryFile.path) {
                 guard moveOrAppendLocked(from: directories.listenHistoryFile, to: parkedFile(for: owner)) else {
-                    return
+                    return false
                 }
             }
-            let parked = parkedFile(for: accountKey)
+            let parked = parkedFile(for: trimmed)
             if fileManager.fileExists(atPath: parked.path) {
                 guard moveOrAppendLocked(from: parked, to: directories.listenHistoryFile) else {
-                    return
+                    return false
                 }
             }
-            try? SafeFileStore.writeTextSafely(accountKey, to: directories.listenHistoryOwnerFile, fileManager: fileManager)
+            try? SafeFileStore.writeTextSafely(trimmed, to: directories.listenHistoryOwnerFile, fileManager: fileManager)
             try? fileManager.removeItem(at: directories.listenStatsFile)
             cachedHistory = nil
             cachedStats = nil
+            return true
+        }
+        if didChange {
+            notifyChange()
         }
     }
 
     public func forget(accountKey: String) {
+        let trimmed = accountKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         lock.withSync {
-            try? fileManager.removeItem(at: parkedFile(for: accountKey))
+            try? fileManager.removeItem(at: parkedFile(for: trimmed))
         }
     }
 
@@ -991,6 +1268,178 @@ public final class ListenHistoryStore: @unchecked Sendable {
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: date)
     }
+
+    private func notifyChange() {
+        if Thread.isMainThread {
+            objectWillChange.send()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
+    }
+}
+
+// MARK: - Playback Listen Session Tracker
+
+/// Accumulates active playback time for the currently playing track and emits a `ListenRecord`
+/// at most once per play session once `ListenHistoryStore.minPlayedMs` (30 seconds) is reached.
+public final class ListenSessionTracker: @unchecked Sendable {
+    public struct TrackMetadata: Equatable, Sendable {
+        public let key: String
+        public let title: String
+        public let artist: String
+        public let album: String
+        public let cover: String
+        public let source: ListenSource
+        public let artists: [String]?
+
+        public init(
+            key: String,
+            title: String,
+            artist: String,
+            album: String = "",
+            cover: String = "",
+            source: ListenSource,
+            artists: [String]? = nil
+        ) {
+            self.key = key
+            self.title = title
+            self.artist = artist
+            self.album = album
+            self.cover = cover
+            self.source = source
+            self.artists = artists
+        }
+    }
+
+    private let lock = NSLock()
+    private let minPlayedMs: Int64
+    private let maxTickDeltaMs: Int64
+    private weak var historyStore: ListenHistoryStore?
+
+    private var currentTrack: TrackMetadata?
+    private var accumulatedMs: Int64 = 0
+    private var lastTickMs: Int64?
+    private var wasPlaying = false
+    private var hasRecordedCurrent = false
+
+    public init(
+        historyStore: ListenHistoryStore? = nil,
+        minPlayedMs: Int64 = ListenHistoryStore.minPlayedMs,
+        maxTickDeltaMs: Int64 = 60_000
+    ) {
+        self.historyStore = historyStore
+        self.minPlayedMs = max(1, minPlayedMs)
+        self.maxTickDeltaMs = max(1_000, maxTickDeltaMs)
+    }
+
+    /// Starts tracking a new track play session. If a previous track reached the threshold and
+    /// had not yet been recorded, it is finalized and returned.
+    @discardableResult
+    public func beginTrack(
+        _ metadata: TrackMetadata,
+        isPlaying: Bool = true,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> ListenRecord? {
+        let finalized: ListenRecord? = lock.withSync {
+            let record = finalizeCurrentLocked(nowMs: nowMs)
+            currentTrack = metadata
+            accumulatedMs = 0
+            lastTickMs = nowMs
+            wasPlaying = isPlaying
+            hasRecordedCurrent = false
+            return record
+        }
+        if let finalized {
+            historyStore?.record(finalized)
+        }
+        return finalized
+    }
+
+    /// Updates play/pause state at `nowMs`. Returns a `ListenRecord` (and writes to `historyStore`
+    /// if attached) the first time this session crosses `minPlayedMs`.
+    @discardableResult
+    public func updatePlayback(
+        isPlaying: Bool,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> ListenRecord? {
+        let emitted: ListenRecord? = lock.withSync {
+            advanceClockLocked(nowMs: nowMs)
+            wasPlaying = isPlaying
+            return emitIfQualifiedLocked(nowMs: nowMs)
+        }
+        if let emitted {
+            historyStore?.record(emitted)
+        }
+        return emitted
+    }
+
+    /// Ends the current track session, emitting a `ListenRecord` if it qualified and wasn't recorded yet.
+    @discardableResult
+    public func endTrack(
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> ListenRecord? {
+        let finalized: ListenRecord? = lock.withSync {
+            let record = finalizeCurrentLocked(nowMs: nowMs)
+            clearCurrentLocked()
+            return record
+        }
+        if let finalized {
+            historyStore?.record(finalized)
+        }
+        return finalized
+    }
+
+    /// Discards the current in-progress session without recording (e.g. on sign-out or ad break).
+    public func reset() {
+        lock.withSync {
+            clearCurrentLocked()
+        }
+    }
+
+    private func advanceClockLocked(nowMs: Int64) {
+        defer { lastTickMs = nowMs }
+        guard currentTrack != nil, wasPlaying, let last = lastTickMs else { return }
+        let delta = nowMs - last
+        if delta > 0 {
+            accumulatedMs += min(delta, maxTickDeltaMs)
+        }
+    }
+
+    private func emitIfQualifiedLocked(nowMs: Int64) -> ListenRecord? {
+        guard !hasRecordedCurrent,
+              let track = currentTrack,
+              accumulatedMs >= minPlayedMs,
+              !track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        hasRecordedCurrent = true
+        return ListenRecord(
+            atMs: nowMs,
+            key: track.key,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            cover: track.cover,
+            playedMs: accumulatedMs,
+            source: track.source,
+            artists: track.artists
+        )
+    }
+
+    private func finalizeCurrentLocked(nowMs: Int64) -> ListenRecord? {
+        advanceClockLocked(nowMs: nowMs)
+        return emitIfQualifiedLocked(nowMs: nowMs)
+    }
+
+    private func clearCurrentLocked() {
+        currentTrack = nil
+        accumulatedMs = 0
+        lastTickMs = nil
+        wasPlaying = false
+        hasRecordedCurrent = false
+    }
 }
 
 // MARK: - Offline Library Outbox Persistence (LibraryOutbox.Book)
@@ -1017,6 +1466,14 @@ public struct LibraryOutboxBook: Equatable, Sendable {
 
     public var activeBucketKey: String { account ?? Self.sessionBucket }
 
+    public var activePendingCount: Int {
+        lists[activeBucketKey]?.count ?? 0
+    }
+
+    public var totalPendingCount: Int {
+        lists.values.reduce(0) { $0 + $1.count }
+    }
+
     public var keptForOtherAccountsCount: Int {
         lists.filter { $0.key != activeBucketKey }.values.reduce(0) { $0 + $1.count }
     }
@@ -1028,6 +1485,12 @@ public struct LibraryOutboxBook: Equatable, Sendable {
 
     public func due(for bucketKey: String? = nil) -> [LibraryOutboxEntry] {
         lists[bucketKey ?? activeBucketKey] ?? []
+    }
+
+    /// Returns the queued desired saved state (`true` = save/like, `false` = remove/unlike) for
+    /// `uri` in the active (or specified) bucket, or `nil` if no mutation is pending for it.
+    public func pendingState(forURI uri: String, in bucketKey: String? = nil) -> Bool? {
+        due(for: bucketKey).last(where: { $0.uri == uri })?.saved
     }
 
     public mutating func put(uri: String, saved: Bool) {
@@ -1062,6 +1525,53 @@ public struct LibraryOutboxBook: Equatable, Sendable {
     public mutating func signedOut() {
         moveBucket(from: Self.sessionBucket, to: Self.asideBucket)
         account = nil
+    }
+
+    /// Removes all queued edits stored for `accountId`. If `accountId` is currently active,
+    /// clears `account` to `nil`.
+    public mutating func forgetAccount(_ accountId: String) {
+        let trimmed = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != Self.sessionBucket, trimmed != Self.asideBucket else { return }
+        lists.removeValue(forKey: trimmed)
+        if account == trimmed {
+            account = nil
+        }
+    }
+
+    /// Migrates a legacy unscoped `"pending"` JSON payload (`{"uri": true, ...}` or array of
+    /// `{"uri": ..., "saved": ...}`) into the book.
+    /// - If `signedIn` is `true`, legacy entries are treated as older than existing entries in
+    ///   `activeBucketKey` (so newer taps in the current bucket win).
+    /// - If `signedIn` is `false`, legacy entries are moved to `~aside` so another account never
+    ///   inherits them.
+    public mutating func adoptLegacy(_ legacyJSON: String?, signedIn: Bool) {
+        guard let legacyJSON,
+              let data = legacyJSON.data(using: .utf8) else { return }
+
+        var legacyEntries: [LibraryOutboxEntry] = []
+        if let decodedArray = try? JSONDecoder().decode([SerializedEntry].self, from: data) {
+            legacyEntries = decodedArray.map { LibraryOutboxEntry(uri: $0.uri, saved: $0.saved) }
+        } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for uri in obj.keys.sorted() {
+                if let saved = obj[uri] as? Bool {
+                    legacyEntries.append(LibraryOutboxEntry(uri: uri, saved: saved))
+                }
+            }
+        }
+        guard !legacyEntries.isEmpty else { return }
+
+        let targetKey = signedIn ? activeBucketKey : Self.asideBucket
+        let existing = lists[targetKey] ?? []
+        var merged: [LibraryOutboxEntry] = []
+        for entry in legacyEntries {
+            merged.removeAll { $0.uri == entry.uri }
+            merged.append(entry)
+        }
+        for entry in existing {
+            merged.removeAll { $0.uri == entry.uri }
+            merged.append(entry)
+        }
+        lists[targetKey] = merged
     }
 
     private mutating func moveBucket(from source: String, to destination: String) {

@@ -103,7 +103,8 @@ final class PageChannel: ObservableObject {
             guard JSONSerialization.isValidJSONObject(values) else { return reply(.failure(Failure.rejected)) }
             let data = try JSONSerialization.data(withJSONObject: values)
             let timeout = Task { @MainActor [weak self] in
-                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+                let seconds: UInt64 = method == "playlist.cover" ? 60 : 15
+                do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) } catch { return }
                 self?.finish(id, with: .failure(Failure.timeout))
             }
             pending[id] = Pending(reply: reply, timeout: timeout)

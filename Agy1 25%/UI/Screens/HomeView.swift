@@ -8,6 +8,7 @@ struct HomeView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -44,8 +45,16 @@ struct HomeView: View {
             && !dynamicTypeSize.isAccessibilitySize
     }
 
+    private var activeShortcuts: [MediaCardItem] {
+        catalog.composedShortcuts(
+            libraryEntries: library.collectionFeed(for: .all).items,
+            canReadLibrary: library.canReadLibrary,
+            likedCount: library.likedSongsFeed.totalCount
+        )
+    }
+
     private var squaredQuickPicksChunks: [[MediaCardItem]] {
-        let items = catalog.shortcuts
+        let items = activeShortcuts
         guard !items.isEmpty else { return [] }
         return stride(from: 0, to: items.count, by: 4).map { start in
             Array(items[start..<min(start + 4, items.count)])
@@ -70,17 +79,13 @@ struct HomeView: View {
     }
 
     private var visibleShelves: [HomeShelf] {
-        switch selectedFilter {
-        case .all:
-            return catalog.shelves
-        case .music:
-            return catalog.shelves.filter { shelf in
-                shelf.items.contains { $0.kind != .category }
-            }
-        case .podcasts:
-            // The core has no podcast catalog yet; podcast shelves exist only in mock mode.
-            return catalog.isMock ? MockPodcastCatalog.podcastShelves : []
-        }
+        let shortcuts = activeShortcuts
+        return catalog.composedShelves(
+            for: selectedFilter,
+            libraryEntries: library.collectionFeed(for: .all).items,
+            recentlyPlayed: playback.recentlyPlayed,
+            shortcutIDs: Set(shortcuts.map(\.id))
+        )
     }
 
     var body: some View {
@@ -103,7 +108,7 @@ struct HomeView: View {
                         LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                             filterChipsRow
 
-                            if selectedFilter != .podcasts, !catalog.shortcuts.isEmpty {
+                            if selectedFilter != .podcasts, !activeShortcuts.isEmpty {
                                 if usesSquaredTabletQuickPicks {
                                     squaredQuickPicksSection
                                 } else {
@@ -128,10 +133,13 @@ struct HomeView: View {
                 }
                 .coordinateSpace(name: "homeTabletScroll")
                 .task(id: catalog.attachGeneration) {
-                    await catalog.loadHome()
+                    library.loadCollectionsIfNeeded(filter: .all)
+                    await catalog.loadHome(filter: selectedFilter)
                 }
                 .refreshable {
-                    await catalog.loadHome(force: true)
+                    async let homeRefresh: Void = catalog.loadHome(force: true, filter: selectedFilter)
+                    async let libraryRefresh: Void = library.refreshCollections(filter: .all)
+                    _ = await (homeRefresh, libraryRefresh)
                 }
                 .onChange(of: router.homeScrollToTopToken) { token in
                     guard token != 0 else { return }
@@ -206,7 +214,7 @@ struct HomeView: View {
 
     private var shortcutsGrid: some View {
         LazyVGrid(columns: shortcutColumns, spacing: tokens.spacingSmall) {
-            ForEach(catalog.shortcuts, id: \.id) { card in
+            ForEach(activeShortcuts, id: \.id) { card in
                 shortcutCardButton(card)
             }
         }
@@ -421,16 +429,15 @@ struct HomeView: View {
     }
 
     private func handleShelfCardTap(_ card: MediaCardItem) {
-        // Podcast and single-track shelf cards exist only in mock mode; live shelves hold albums and playlists.
-        if catalog.isMock {
-            if card.id.hasPrefix("astral:episode:"),
-               let details = MockPodcastCatalog.episode(forTrackID: card.id) {
-                let showQueue = MockPodcastCatalog.episodes(forShowID: details.showID)
-                playback.play(details.track, queue: showQueue)
-                return
-            }
+        if card.kind == .track {
+            if catalog.isMock {
+                if card.id.hasPrefix("astral:episode:"),
+                   let details = MockPodcastCatalog.episode(forTrackID: card.id) {
+                    let showQueue = MockPodcastCatalog.episodes(forShowID: details.showID)
+                    playback.play(details.track, queue: showQueue)
+                    return
+                }
 
-            if card.kind == .track {
                 let matchedTrack = MockCatalog.tracks.first { track in
                     track.id == card.id || track.title.localizedCaseInsensitiveCompare(card.title) == .orderedSame
                 } ?? MockCatalog.tracks.first
@@ -438,6 +445,12 @@ struct HomeView: View {
                 if let track = matchedTrack {
                     playback.play(track, queue: MockCatalog.tracks)
                 }
+                return
+            }
+
+            if let recentIndex = playback.recentlyPlayed.firstIndex(where: { $0.id == card.id }) {
+                let track = playback.recentlyPlayed[recentIndex]
+                playback.play(track, queue: playback.recentlyPlayed, startingAt: recentIndex)
                 return
             }
         }

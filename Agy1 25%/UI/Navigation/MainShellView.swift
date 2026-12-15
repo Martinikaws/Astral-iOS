@@ -52,6 +52,19 @@ struct MainShellView: View {
             .onChange(of: useTabletShell) { isTablet in
                 if !isTablet && lookStore.tokens.usesFloatingGlassChrome {
                     squaredStage = router.isNowPlayingPresented ? .expanded : .collapsed
+                } else if isTablet && lookStore.tokens.usesFloatingGlassChrome {
+                    let wasPresented = squaredStage != .collapsed
+                    if router.isNowPlayingPresented != wasPresented {
+                        router.isNowPlayingPresented = wasPresented
+                    }
+                }
+            }
+            .onChange(of: squaredStage) { newStage in
+                if !useTabletShell && lookStore.tokens.usesFloatingGlassChrome {
+                    let isPresented = newStage != .collapsed
+                    if router.isNowPlayingPresented != isPresented {
+                        router.isNowPlayingPresented = isPresented
+                    }
                 }
             }
         }

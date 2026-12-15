@@ -4,21 +4,44 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 import Foundation
 
-public struct CatalogSong: Equatable, Sendable {
+public enum CoreMediaSource: String, Codable, Sendable {
+    case spotify, youtubeMusic, local
+}
+
+public struct CatalogSong: Equatable, Sendable, Codable {
     public let uri: String
     public let title: String
     public let artists: [String]
     public let milliseconds: Int64
     public let playable: Bool
+    public let albumTitle: String
+    public let artworkURL: URL?
+    public let isExplicit: Bool
+    public let artistURIs: [String]
+    /// Opaque provider occurrence key. Never look it up by track URI.
+    public let playlistItemID: String?
+
+    public var source: CoreMediaSource {
+        if uri.hasPrefix("spotify:track:") { return .spotify }
+        if uri.hasPrefix("ytmusic:track:") { return .youtubeMusic }
+        return .local
+    }
 
     var durationSeconds: Int { Int(max(0, milliseconds) / 1000) }
 
-    public init(uri: String, title: String, artists: [String], milliseconds: Int64, playable: Bool) {
+    public init(uri: String, title: String, artists: [String], milliseconds: Int64, playable: Bool,
+                albumTitle: String = "", artworkURL: URL? = nil, isExplicit: Bool = false,
+                artistURIs: [String] = [], playlistItemID: String? = nil) {
         self.uri = uri
         self.title = title
         self.artists = artists
         self.milliseconds = milliseconds
         self.playable = playable
+        self.albumTitle = albumTitle
+        self.artworkURL = artworkURL
+        self.isExplicit = isExplicit
+        self.artistURIs = artistURIs
+        self.playlistItemID = playlistItemID
     }
 }
 
@@ -29,10 +52,18 @@ public struct CatalogCollection: Equatable, Sendable {
     public let uri: String
     public let title: String
 
-    public init(kind: Kind, uri: String, title: String) {
+    public let artworkURL: URL?
+    public var source: CoreMediaSource {
+        if uri.hasPrefix("spotify:") { return .spotify }
+        if uri.hasPrefix("ytmusic:") { return .youtubeMusic }
+        return .local
+    }
+
+    public init(kind: Kind, uri: String, title: String, artworkURL: URL? = nil) {
         self.kind = kind
         self.uri = uri
         self.title = title
+        self.artworkURL = artworkURL
     }
 }
 
@@ -78,8 +109,8 @@ public enum CoreProviderFailure: LocalizedError, Equatable, Sendable {
         case .invalidResponse: return "The provider returned an unreadable response. Try again."
         case .providerRejected: return "The music provider could not complete this action. Try again."
         case .libraryUnavailable: return "The provider’s library is unavailable in this session."
-        case .libraryBusy: return "A change to this track is already in progress."
-        case .libraryChangeUnconfirmed: return "Spotify did not confirm the change. Refresh the track’s saved status before trying again."
+        case .libraryBusy: return "A library change is already in progress."
+        case .libraryChangeUnconfirmed: return "The provider did not confirm the change. Refresh before trying again."
         case .playback(let failure): return failure.errorDescription
         case .http(let status): return CatalogFailure.http(status).errorDescription
         }
@@ -173,6 +204,7 @@ enum CatalogRead {
     typealias Object = [String: Any]
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 20
@@ -281,26 +313,34 @@ enum CatalogRead {
                                       limit: Int) throws -> LibraryPage<CatalogSong> {
         let path = playlist ? "data.playlistV2.content" : "data.albumUnion.tracksV2"
         return try spotifyPage(answer, path: path, offset: offset, limit: limit) { row in
-            spotifySong(row.path(playlist ? "itemV2.data" : "track"))
+            spotifySong(row.path(playlist ? "itemV2.data" : "track"),
+                        uid: playlist ? row["uid"] as? String : nil,
+                        album: playlist ? nil : answer.path("data.albumUnion") as? Object)
         }
     }
 
-    private static func spotifySong(_ object: Any?, fallbackURI: String? = nil) -> CatalogSong? {
+    static func spotifySong(_ object: Any?, fallbackURI: String? = nil, uid: String? = nil,
+                            album: Object? = nil) -> CatalogSong? {
         let prefix = "spotify:track:"
         guard let track = object as? Object,
               let uri = (track["uri"] as? String) ?? fallbackURI, uri.hasPrefix(prefix),
               SpotifySession.validID(String(uri.dropFirst(prefix.count))),
               let title = track["name"] as? String else { return nil }
-        func names(_ key: String) -> [String] {
-            let items = track.path(key + ".items") as? [Object] ?? []
-            return items.compactMap { $0.path("profile.name") as? String }
+        var credits = track.path("artists.items") as? [Object] ?? []
+        if credits.isEmpty {
+            credits = (track.path("firstArtist.items") as? [Object] ?? []) +
+                (track.path("otherArtists.items") as? [Object] ?? [])
         }
-        let artists = names("artists")
+        let release = track["albumOfTrack"] as? Object ?? album
         let ms = track.path("duration.totalMilliseconds") ?? track.path("trackDuration.totalMilliseconds")
         let totalMs = (ms as? Int64) ?? (ms as? Int).map(Int64.init) ?? 0
         return CatalogSong(uri: uri, title: title,
-            artists: artists.isEmpty ? names("firstArtist") + names("otherArtists") : artists,
-            milliseconds: max(0, totalMs), playable: track.path("playability.playable") as? Bool ?? true)
+            artists: credits.compactMap { $0.path("profile.name") as? String ?? $0["name"] as? String },
+            milliseconds: max(0, totalMs), playable: track.path("playability.playable") as? Bool ?? true,
+            albumTitle: release?["name"] as? String ?? "",
+            artworkURL: spotifyArtwork(release?.path("coverArt.sources") as? [Object] ?? []),
+            isExplicit: track.path("contentRating.label") as? String == "EXPLICIT",
+            artistURIs: credits.compactMap { $0["uri"] as? String }, playlistItemID: uid)
     }
 
     // Android SpotifyLibrary.kt:92-102 and Media.kt:92-94.
@@ -321,11 +361,7 @@ enum CatalogRead {
             guard let wrapper = row["item"] as? Object,
                   let collection = spotifyCollection(wrapper),
                   kind == nil || kind == collection.kind else { return nil }
-            let entity = wrapper["data"] as? Object ?? wrapper
-            let albumSources = entity.path("coverArt.sources") as? [Object] ?? []
-            let playlistImages = entity.path("images.items") as? [Object] ?? []
-            let sources = albumSources + playlistImages.flatMap { $0["sources"] as? [Object] ?? [] }
-            return LibraryCollection(collection: collection, artworkURL: spotifyArtwork(sources))
+            return LibraryCollection(collection: collection, artworkURL: collection.artworkURL)
         }
     }
 
@@ -338,7 +374,7 @@ enum CatalogRead {
         }
     }
 
-    private static func spotifyCollection(_ wrapper: Object) -> CatalogCollection? {
+    static func spotifyCollection(_ wrapper: Object) -> CatalogCollection? {
         let item = wrapper["data"] as? Object ?? wrapper
         guard let rawURI = item["uri"] as? String ?? wrapper["_uri"] as? String ?? wrapper["uri"] as? String,
               let title = item["name"] as? String else { return nil }
@@ -350,19 +386,24 @@ enum CatalogRead {
         guard parts.count == 3, parts[0] == "spotify",
               let kind = CatalogCollection.Kind(rawValue: String(parts[1])),
               SpotifySession.validID(String(parts[2])) else { return nil }
-        return CatalogCollection(kind: kind, uri: parts.joined(separator: ":"), title: title)
+        let images = item.path("images.items") as? [Object] ?? []
+        let sources = (item.path("coverArt.sources") as? [Object] ?? []) +
+            images.flatMap { $0["sources"] as? [Object] ?? [] }
+        return CatalogCollection(kind: kind, uri: parts.joined(separator: ":"), title: title,
+                                 artworkURL: spotifyArtwork(sources))
     }
 
-    private static func spotifyArtwork(_ sources: [Object]) -> URL? {
+    static func spotifyArtwork(_ sources: [Object]) -> URL? {
         sources.sorted { ($0["width"] as? Int ?? 0) > ($1["width"] as? Int ?? 0) }
             .lazy.compactMap { source -> URL? in
                 guard let raw = source["url"] as? String, let url = URL(string: raw),
-                      url.scheme == "https" else { return nil }
+                      let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                      parts.scheme == "https", parts.host != nil, parts.user == nil, parts.password == nil else { return nil }
                 return url
             }.first
     }
 
-    private static func spotifyPage<Item: Equatable & Sendable>(
+    static func spotifyPage<Item: Equatable & Sendable>(
         _ answer: Object, path: String, offset: Int, limit: Int, map: (Object) -> Item?
     ) throws -> LibraryPage<Item> {
         guard let page = answer.path(path) as? Object, let rows = page["items"] as? [Any] else {
@@ -433,33 +474,36 @@ enum CatalogRead {
             }
             guard !key.isEmpty else { return }
             let uri = "ytmusic:" + kind.rawValue + ":" + key
-            if seen.insert(uri).inserted { items.append(CatalogCollection(kind: kind, uri: uri, title: title)) }
+            if seen.insert(uri).inserted {
+                items.append(CatalogCollection(kind: kind, uri: uri, title: title, artworkURL: youtubeArtwork(row)))
+            }
         }
         return items
     }
 
-    static func youtubeBrowse(_ id: String, version: String, cookie: String,
-                              authorization: String, userAgent: String,
-                              language: String, country: String) async throws -> [CatalogSong] {
-        let answer = try await youtubeRequest("browse", version: version, cookie: cookie,
-            authorization: authorization, userAgent: userAgent, language: language, country: country,
-            payload: ["browseId": id])
-        // A playlist can contain the same recording more than once.
-        return youtubeRows(answer, deduplicate: false)
-    }
-
-    private static func youtubeRequest(_ endpoint: String, version: String, cookie: String,
+    static func youtubeRequest(_ endpoint: String, version: String, cookie: String,
                                        authorization: String, userAgent: String, language: String,
                                        country: String, payload: Object) async throws -> Object {
         let origin = "https://music.youtube.com"
         let client = ["clientName": "WEB_REMIX", "clientVersion": version, "hl": language, "gl": country]
         var body = payload
         body["context"] = ["client": client]
-        return try await post(origin + "/youtubei/v1/" + endpoint + "?prettyPrint=false",
-            headers: ["User-Agent": userAgent, "Origin": origin, "X-Origin": origin,
-                      "Referer": origin + "/", "X-Goog-AuthUser": "0", "X-YouTube-Client-Name": "67",
-                      "X-YouTube-Client-Version": version, "Cookie": cookie, "Authorization": authorization],
-            body: body)
+        var headers = ["User-Agent": userAgent, "Origin": origin, "X-Origin": origin,
+                       "Referer": origin + "/", "X-YouTube-Client-Name": "67", "X-YouTube-Client-Version": version]
+        if !authorization.isEmpty && !cookie.isEmpty {
+            headers["Cookie"] = cookie
+            headers["Authorization"] = authorization
+            headers["X-Goog-AuthUser"] = "0"
+        }
+        var url = URLComponents(string: origin + "/youtubei/v1/" + endpoint)
+        var query = [URLQueryItem(name: "prettyPrint", value: "false")]
+        if let token = payload["continuation"] as? String {
+            query += [URLQueryItem(name: "ctoken", value: token), URLQueryItem(name: "continuation", value: token),
+                      URLQueryItem(name: "type", value: "next")]
+        }
+        url?.queryItems = query
+        guard let endpointURL = url?.string else { throw CatalogFailure.malformed }
+        return try await post(endpointURL, headers: headers, body: body)
     }
 
     static func validYouTubeID(_ id: String) -> Bool {
@@ -472,19 +516,21 @@ enum CatalogRead {
         var seen = Set<String>()
         var songs: [CatalogSong] = []
         visitYouTubeRenderers(root) { row, isCard in
-            if !isCard, let song = youtubeSong(row), !deduplicate || seen.insert(song.uri).inserted {
+            let parsed = isCard ? youtubeCardSong(row) : youtubeSong(row)
+            if let song = parsed, !deduplicate || seen.insert(song.uri).inserted {
                 songs.append(song)
             }
         }
         return songs
     }
 
-    private static func visitYouTubeRenderers(_ node: Any, visit: (Object, Bool) -> Void) {
+    static func visitYouTubeRenderers(_ node: Any, visit: (Object, Bool) -> Void) {
         if let object = node as? Object {
             if let row = object["musicResponsiveListItemRenderer"] as? Object {
                 visit(row, false)
-            } else if let card = object["musicTwoRowItemRenderer"] as? Object {
+            } else if let card = object["musicTwoRowItemRenderer"] as? Object ?? object["musicCardShelfRenderer"] as? Object {
                 visit(card, true)
+                if let contents = card["contents"] { visitYouTubeRenderers(contents, visit: visit) }
             } else {
                 for key in object.keys.sorted() {
                     if let child = object[key] { visitYouTubeRenderers(child, visit: visit) }
@@ -495,13 +541,25 @@ enum CatalogRead {
         }
     }
 
-    private static func youtubeSong(_ row: Object) -> CatalogSong? {
+    static func youtubeCardSong(_ row: Object) -> CatalogSong? {
+        let endpoint = row["navigationEndpoint"] ?? (row.path("title.runs") as? [Object])?.first?["navigationEndpoint"]
+        guard let endpoint = endpoint as? Object, endpoint["watchEndpoint"] != nil else { return nil }
+        let title: Object = ["text": youtubeText(row["title"]), "navigationEndpoint": endpoint]
+        var adapted = row
+        let leading: Object = ["text": ["runs": [title]]]
+        let detail: Object = ["text": row["subtitle"] ?? [:]]
+        adapted["flexColumns"] = [leading, detail].map { ["musicResponsiveListItemFlexColumnRenderer": $0] }
+        return youtubeSong(adapted)
+    }
+
+    static func youtubeSong(_ row: Object) -> CatalogSong? {
         let columns = row["flexColumns"] as? [Object] ?? []
         let runs = columns.map {
             $0.path("musicResponsiveListItemFlexColumnRenderer.text.runs") as? [Object] ?? []
         }
-        guard let titleRun = runs.first?.first, let title = titleRun["text"] as? String else { return nil }
-        let watch = titleRun.path("navigationEndpoint.watchEndpoint") as? Object
+        guard let titleRun = runs.first?.first, let title = titleRun["text"] as? String, !title.isEmpty else { return nil }
+        let watch = titleRun.path("navigationEndpoint.watchEndpoint") as? Object ??
+            row.path("overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint") as? Object
         let type = watch?.path("watchEndpointMusicSupportedConfigs.watchEndpointMusicConfig.musicVideoType") as? String
         guard type != "MUSIC_VIDEO_TYPE_PODCAST_EPISODE",
               let id = (row.path("playlistItemData.videoId") as? String) ?? (watch?["videoId"] as? String),
@@ -524,8 +582,15 @@ enum CatalogRead {
             ms = duration(text)
             if ms > 0 { break }
         }
+        let artistIDs = details.compactMap { $0.path("navigationEndpoint.browseEndpoint.browseId") as? String }
+            .filter { $0.hasPrefix("UC") }.map { "ytmusic:artist:" + $0 }
+        let album = details.first { ($0.path("navigationEndpoint.browseEndpoint.browseId") as? String)?.hasPrefix("MPRE") == true }
+        let badges = row["badges"] as? [Object] ?? []
         return CatalogSong(uri: "ytmusic:track:" + id, title: title, artists: artists, milliseconds: ms,
-            playable: row["musicItemRendererDisplayPolicy"] as? String != "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT")
+            playable: row["musicItemRendererDisplayPolicy"] as? String != "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT",
+            albumTitle: album?["text"] as? String ?? "", artworkURL: youtubeArtwork(row),
+            isExplicit: badges.contains { $0.path("musicInlineBadgeRenderer.icon.iconType") as? String == "MUSIC_EXPLICIT_BADGE" },
+            artistURIs: artistIDs, playlistItemID: row.path("playlistItemData.playlistSetVideoId") as? String)
     }
 
     static func panel(_ node: Any, videoID: String) -> CatalogSong? {
@@ -569,7 +634,7 @@ enum CatalogRead {
     }
 }
 
-private extension Dictionary where Key == String, Value == Any {
+extension Dictionary where Key == String, Value == Any {
     func path(_ path: String) -> Any? {
         var node: Any = self
         for key in path.split(separator: ".") {

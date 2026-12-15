@@ -2,21 +2,46 @@
 
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 struct TrackRowView: View {
     let track: TrackItem
     let queueContext: [TrackItem]
     let queueIndex: Int?
+    let sourceBadge: String?
+    let onRemoveFromPlaylist: (@MainActor () -> Void)?
+    let onMoveUpInPlaylist: (@MainActor () -> Void)?
+    let onMoveDownInPlaylist: (@MainActor () -> Void)?
 
     @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var playlistEditor: PlaylistEditingStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(track: TrackItem, queueContext: [TrackItem], queueIndex: Int? = nil) {
+    @State private var swipeOffsetX: CGFloat = 0
+    @State private var pendingSwipeAction: SwipeToQueueAction = .none
+    @State private var isAddToPlaylistPresented: Bool = false
+
+    init(
+        track: TrackItem,
+        queueContext: [TrackItem],
+        queueIndex: Int? = nil,
+        sourceBadge: String? = nil,
+        onRemoveFromPlaylist: (@MainActor () -> Void)? = nil,
+        onMoveUpInPlaylist: (@MainActor () -> Void)? = nil,
+        onMoveDownInPlaylist: (@MainActor () -> Void)? = nil
+    ) {
         self.track = track
         self.queueContext = queueContext
         self.queueIndex = queueIndex
+        self.sourceBadge = sourceBadge
+        self.onRemoveFromPlaylist = onRemoveFromPlaylist
+        self.onMoveUpInPlaylist = onMoveUpInPlaylist
+        self.onMoveDownInPlaylist = onMoveDownInPlaylist
     }
 
     private var tokens: AstralLookTokens { lookStore.tokens }
@@ -32,7 +57,25 @@ struct TrackRowView: View {
         let isLikeUnconfirmed = playback.isLikeUnconfirmed(track)
         let isSaved = playback.isEpisodeSaved(track)
 
-        HStack(spacing: tokens.spacingMedium) {
+        ZStack(alignment: .leading) {
+            if swipeOffsetX > 4 {
+                HStack(spacing: 6) {
+                    Image(systemName: pendingSwipeAction == .playNext ? "text.insert" : "text.append")
+                        .font(.subheadline.weight(.semibold))
+                    Text(pendingSwipeAction == .playNext ? "Play Next" : "Queue")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(tokens.onAccent)
+                .padding(.horizontal, 14)
+                .frame(maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous)
+                        .fill(pendingSwipeAction == .none ? tokens.accent.opacity(0.6) : tokens.accent)
+                )
+                .accessibilityHidden(true)
+            }
+
+            HStack(spacing: tokens.spacingMedium) {
             Button {
                 playback.play(track, queue: queueContext, startingAt: queueIndex)
             } label: {
@@ -75,6 +118,18 @@ struct TrackRowView: View {
                                 .foregroundColor(tokens.secondaryText)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .multilineTextAlignment(.leading)
+
+                            if let sourceBadge, !sourceBadge.isEmpty {
+                                Text(sourceBadge)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(tokens.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        Capsule()
+                                            .fill(tokens.accent.opacity(0.16))
+                                    )
+                            }
                         }
 
                         if dynamicTypeSize.isAccessibilitySize {
@@ -170,7 +225,9 @@ struct TrackRowView: View {
         .padding(.horizontal, tokens.spacingMedium)
         .padding(.vertical, tokens.spacingSmall)
         .astralCardChrome(tokens: tokens)
+        .offset(x: swipeOffsetX)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: tokens.cardCornerRadius, style: .continuous))
+        .simultaneousGesture(swipeToQueueGesture)
         .contextMenu {
             Button {
                 playback.playNext(track)
@@ -182,6 +239,38 @@ struct TrackRowView: View {
                 playback.addToQueue(track)
             } label: {
                 Label("Add to Queue", systemImage: "text.append")
+            }
+
+            if !isPodcast {
+                Button {
+                    isAddToPlaylistPresented = true
+                } label: {
+                    Label("Add to Playlist…", systemImage: "text.badge.plus")
+                }
+            }
+
+            if let onMoveUpInPlaylist {
+                Button {
+                    onMoveUpInPlaylist()
+                } label: {
+                    Label("Move Up in Playlist", systemImage: "arrow.up")
+                }
+            }
+
+            if let onMoveDownInPlaylist {
+                Button {
+                    onMoveDownInPlaylist()
+                } label: {
+                    Label("Move Down in Playlist", systemImage: "arrow.down")
+                }
+            }
+
+            if let onRemoveFromPlaylist {
+                Button(role: .destructive) {
+                    onRemoveFromPlaylist()
+                } label: {
+                    Label("Remove from Playlist", systemImage: "trash")
+                }
             }
 
             if isPodcast {
@@ -209,6 +298,59 @@ struct TrackRowView: View {
                 .disabled(isLikeInProgress)
             }
         }
+        }
+        .sheet(isPresented: $isAddToPlaylistPresented) {
+            AddToPlaylistSheetView(track: track)
+                .environmentObject(playlistEditor)
+                .environmentObject(playback)
+                .environmentObject(lookStore)
+        }
+    }
+
+    private var swipeToQueueGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            .onChanged { value in
+                let offset = SwipeToQueueGestureLogic.clampedVisualOffset(
+                    translationX: Double(value.translation.width),
+                    translationY: Double(value.translation.height)
+                )
+                swipeOffsetX = CGFloat(offset)
+                pendingSwipeAction = SwipeToQueueGestureLogic.resolveAction(
+                    translationX: Double(value.translation.width),
+                    translationY: Double(value.translation.height)
+                )
+            }
+            .onEnded { value in
+                let action = SwipeToQueueGestureLogic.resolveAction(
+                    translationX: Double(value.translation.width),
+                    translationY: Double(value.translation.height)
+                )
+                switch action {
+                case .addToQueue:
+                    playback.addToQueue(track)
+                    triggerSwipeHaptic()
+                case .playNext:
+                    playback.playNext(track)
+                    triggerSwipeHaptic()
+                case .none:
+                    break
+                }
+                if reduceMotion {
+                    swipeOffsetX = 0
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        swipeOffsetX = 0
+                    }
+                }
+                pendingSwipeAction = .none
+            }
+    }
+
+    private func triggerSwipeHaptic() {
+        #if canImport(UIKit)
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        #endif
     }
 
     private var rowAccessibilityLabel: String {
@@ -236,7 +378,10 @@ struct CollectionDetailView: View {
     let artworkURL: URL?
 
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var playback: PlaybackStore
+    @EnvironmentObject private var playlistEditor: PlaylistEditingStore
     @EnvironmentObject private var lookStore: LookStore
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.tabletMetrics) private var tabletMetrics
     @Environment(\.tabletPageBottomClearance) private var tabletPageBottomClearance
@@ -247,6 +392,10 @@ struct CollectionDetailView: View {
     @State private var loadError: String?
     @State private var reloadNonce: Int = 0
     @State private var measuredContentWidth: CGFloat = 0
+    @State private var isFindInPlaylistVisible: Bool = false
+    @State private var findQuery: String = ""
+    @State private var isRenameSheetPresented: Bool = false
+    @State private var renameText: String = ""
 
     init(
         collectionID: String,
@@ -307,15 +456,48 @@ struct CollectionDetailView: View {
             && tabletMetrics.basicCollectionActionsAlongsideMetadata(contentWidth: effectiveContentWidth)
     }
 
+    private var isLocalPlaylist: Bool {
+        playlistEditor.isLocalPlaylist(collectionID)
+    }
+
+    private var effectiveTitle: String {
+        if isLocalPlaylist, let local = playlistEditor.localPlaylist(forCollectionID: collectionID) {
+            return local.name
+        }
+        return title
+    }
+
     private var tracks: [TrackItem] {
         if isPodcastShow {
             return catalog.isMock ? MockPodcastCatalog.episodes(forShowID: collectionID) : []
         }
+        if isLocalPlaylist {
+            return playlistEditor.tracks(forLocalCollectionID: collectionID)
+        }
         return loadedTracks
     }
 
+    private var filteredTracks: [TrackItem] {
+        let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return tracks }
+        let summaries = tracks.enumerated().map { idx, track in
+            PlaylistTrackSummary(
+                key: "\(idx)",
+                id: track.id,
+                title: track.title,
+                artistName: track.artistName,
+                albumTitle: track.albumTitle
+            )
+        }
+        let keptIndices = Set(
+            PlaylistEditingLogic.filterTracks(summaries, matching: trimmed)
+                .compactMap { Int($0.key) }
+        )
+        return tracks.enumerated().compactMap { keptIndices.contains($0.offset) ? $0.element : nil }
+    }
+
     private func loadTracks() async {
-        guard !isPodcastShow else { return }
+        guard !isPodcastShow, !isLocalPlaylist else { return }
         isLoading = true
         loadError = nil
         defer { isLoading = false }
@@ -371,18 +553,51 @@ struct CollectionDetailView: View {
                             )
                         }
 
+                        if isFindInPlaylistVisible {
+                            HStack(spacing: tokens.spacingSmall) {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundColor(tokens.secondaryText)
+                                    .accessibilityHidden(true)
+
+                                TextField("Find in \(effectiveTitle)", text: $findQuery)
+                                    .textFieldStyle(.plain)
+                                    .foregroundColor(tokens.primaryText)
+
+                                if !findQuery.isEmpty {
+                                    Button {
+                                        findQuery = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundColor(tokens.secondaryText)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Clear find in playlist")
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .astralCardChrome(tokens: tokens)
+                        }
+
                         DetailLoadStatus(isLoading: isLoading, errorMessage: loadError) {
                             reloadNonce += 1
                         }
 
                         if !tracks.isEmpty || (!isLoading && loadError == nil) {
-                            DetailTrackListSection(
-                                headerTitle: isPodcastShow ? "Episodes" : "Tracks",
-                                tracks: tracks,
-                                emptyMessage: isPodcastShow
-                                    ? "No episodes are available for this show."
-                                    : "No tracks were found in this collection."
-                            )
+                            if isLocalPlaylist && findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                localEditableTrackListSection
+                            } else {
+                                DetailTrackListSection(
+                                    headerTitle: isPodcastShow ? "Episodes" : "Tracks",
+                                    tracks: filteredTracks,
+                                    emptyMessage: findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        ? (isPodcastShow
+                                            ? "No episodes are available for this show."
+                                            : "No tracks were found in this collection.")
+                                        : "No matching tracks for \"\(findQuery)\"."
+                                )
+                            }
                         }
 
                         DetailMockFooter()
@@ -399,12 +614,151 @@ struct CollectionDetailView: View {
             }
             .coordinateSpace(name: "collectionDetailTabletScroll")
         }
-        .navigationTitle(title)
+        .navigationTitle(effectiveTitle)
         .navigationBarTitleDisplayMode(.inline)
         .astralDarkNavigationBar()
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    isFindInPlaylistVisible.toggle()
+                    if !isFindInPlaylistVisible {
+                        findQuery = ""
+                    }
+                } label: {
+                    Image(systemName: isFindInPlaylistVisible ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                        .foregroundColor(tokens.primaryText)
+                        .accessibilityHidden(true)
+                }
+                .accessibilityLabel("Find in playlist")
+
+                if isLocalPlaylist {
+                    Menu {
+                        Button {
+                            renameText = effectiveTitle
+                            isRenameSheetPresented = true
+                        } label: {
+                            Label("Rename Playlist", systemImage: "pencil")
+                        }
+
+                        Button(role: .destructive) {
+                            playlistEditor.deleteLocalPlaylist(collectionID: collectionID)
+                            dismiss()
+                        } label: {
+                            Label("Delete Playlist", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundColor(tokens.primaryText)
+                            .accessibilityHidden(true)
+                    }
+                    .accessibilityLabel("Playlist options")
+                }
+            }
+        }
+        .sheet(isPresented: $isRenameSheetPresented) {
+            renameLocalPlaylistSheet
+                .environmentObject(playback)
+                .environmentObject(lookStore)
+        }
         .task(id: reloadNonce) {
             await loadTracks()
         }
+    }
+
+    @ViewBuilder
+    private var localEditableTrackListSection: some View {
+        let localItems = playlistEditor.localItems(forLocalCollectionID: collectionID)
+        let allTracks = tracks
+        VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+            Text("Tracks")
+                .font(.title3)
+                .astralTitleStyle(tokens: tokens)
+                .foregroundColor(tokens.primaryText)
+                .accessibilityAddTraits(.isHeader)
+
+            if allTracks.isEmpty {
+                Text("No tracks yet. Use \"Add to Playlist…\" from any track menu to add songs here.")
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+                    .padding(tokens.spacingMedium)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .astralCardChrome(tokens: tokens)
+            } else {
+                LazyVStack(spacing: tokens.spacingSmall) {
+                    ForEach(Array(allTracks.enumerated()), id: \.offset) { index, track in
+                        let itemKey = localItems.indices.contains(index) ? localItems[index].key : nil
+                        TrackRowView(
+                            track: track,
+                            queueContext: allTracks,
+                            queueIndex: index,
+                            onRemoveFromPlaylist: itemKey.map { key in
+                                {
+                                    playlistEditor.removeItem(key: key, fromLocalCollectionID: collectionID)
+                                }
+                            },
+                            onMoveUpInPlaylist: index > 0 ? {
+                                playlistEditor.reorderItem(
+                                    inLocalCollectionID: collectionID,
+                                    fromIndex: index,
+                                    toIndex: index - 1
+                                )
+                            } : nil,
+                            onMoveDownInPlaylist: index + 1 < allTracks.count ? {
+                                playlistEditor.reorderItem(
+                                    inLocalCollectionID: collectionID,
+                                    fromIndex: index,
+                                    toIndex: index + 1
+                                )
+                            } : nil
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var renameLocalPlaylistSheet: some View {
+        NavigationView {
+            ZStack {
+                AstralLookBackdrop()
+
+                VStack(alignment: .leading, spacing: tokens.spacingMedium) {
+                    Text("Playlist Name")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.secondaryText)
+
+                    TextField("Playlist name", text: $renameText)
+                        .textFieldStyle(.plain)
+                        .foregroundColor(tokens.primaryText)
+                        .padding(12)
+                        .astralCardChrome(tokens: tokens)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(tokens.spacingMedium)
+            }
+            .navigationTitle("Rename Playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .astralDarkNavigationBar()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isRenameSheetPresented = false
+                    }
+                    .foregroundColor(tokens.accent)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        playlistEditor.renameLocalPlaylist(collectionID: collectionID, newName: renameText)
+                        isRenameSheetPresented = false
+                    }
+                    .disabled(PlaylistEditingLogic.normalizedPlaylistName(renameText) == nil)
+                    .foregroundColor(tokens.accent)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
     }
 
     private func basicLargeCollectionHeader(

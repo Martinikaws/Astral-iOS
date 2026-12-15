@@ -3,17 +3,20 @@
 import Foundation
 import SwiftUI
 
-// Restarts the search task when the text changes or when Try Again is tapped.
+// Restarts the search task when the text, filter, or Try Again nonce changes.
 private struct SearchTaskKey: Equatable {
     let nonce: Int
     let term: String
+    let filter: SearchResultTypeFilter
     let catalogGeneration: Int
 }
 
 @MainActor
 struct SearchView: View {
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var searchHistory: SearchHistoryStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -26,10 +29,12 @@ struct SearchView: View {
     @FocusState private var isTabletSearchFocused: Bool
     @State private var measuredContentWidth: CGFloat = 0
     @State private var query: String = ""
-    @State private var outcome: CatalogStore.SearchOutcome?
+    @State private var selectedTypeFilter: SearchResultTypeFilter = .all
+    @State private var outcome: TypedSearchOutcome?
     @State private var isSearching: Bool = false
     @State private var searchError: String?
     @State private var searchNonce: Int = 0
+    @State private var isVoiceSearchPresented: Bool = false
 
     init() {}
 
@@ -96,6 +101,27 @@ struct SearchView: View {
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
         .astralDarkNavigationBar()
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    isVoiceSearchPresented = true
+                } label: {
+                    Image(systemName: "mic")
+                        .foregroundColor(tokens.primaryText)
+                        .accessibilityHidden(true)
+                }
+                .accessibilityLabel("Voice Search")
+                .accessibilityHint("Search for music using your voice")
+            }
+        }
+        .sheet(isPresented: $isVoiceSearchPresented) {
+            VoiceSearchSheetView { spokenQuery in
+                query = spokenQuery
+                searchHistory.recordQuery(spokenQuery)
+            }
+            .environmentObject(playback)
+            .environmentObject(lookStore)
+        }
         .tabletConditionalSearchable(
             enabled: !tabletMetrics.usesTabletPageAdaptations,
             text: $query,
@@ -121,8 +147,12 @@ struct SearchView: View {
 
                 LazyVStack(alignment: .leading, spacing: tokens.spacingLarge) {
                     if trimmedQuery.isEmpty {
+                        if !searchHistory.entries.isEmpty {
+                            recentSearchesSection
+                        }
                         browseCategoriesSection
                     } else {
+                        resultTypeFilterRow
                         searchResultsSection
                     }
                 }
@@ -255,7 +285,12 @@ struct SearchView: View {
     }
 
     private var searchTaskKey: SearchTaskKey {
-        SearchTaskKey(nonce: searchNonce, term: trimmedQuery, catalogGeneration: catalog.attachGeneration)
+        SearchTaskKey(
+            nonce: searchNonce,
+            term: trimmedQuery,
+            filter: selectedTypeFilter,
+            catalogGeneration: catalog.attachGeneration
+        )
     }
 
     private func runSearch(key: SearchTaskKey) async {
@@ -263,8 +298,12 @@ struct SearchView: View {
         let term = key.term
         outcome = nil
         searchError = nil
-        isSearching = !term.isEmpty
-        guard !term.isEmpty else {
+        let supported = key.filter.isSupported(
+            hasTypedSearchProvider: catalog.hasTypedSearchProvider,
+            isMock: catalog.isMock
+        )
+        isSearching = !term.isEmpty && supported
+        guard !term.isEmpty, supported else {
             return
         }
         defer {
@@ -280,9 +319,12 @@ struct SearchView: View {
 
         do {
             guard !Task.isCancelled, key == searchTaskKey else { return }
-            let result = try await catalog.search(term)
+            let result = try await catalog.searchTyped(term, filter: key.filter)
             guard !Task.isCancelled, key == searchTaskKey else { return }
             outcome = result
+            if !result.isEmpty {
+                searchHistory.recordQuery(term)
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -292,12 +334,142 @@ struct SearchView: View {
         }
     }
 
+    private var recentSearchesSection: some View {
+        VStack(alignment: .leading, spacing: tokens.spacingSmall) {
+            HStack(spacing: tokens.spacingSmall) {
+                Text("Recent Searches")
+                    .font(.title3)
+                    .astralTitleStyle(tokens: tokens)
+                    .foregroundColor(tokens.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+
+                Spacer(minLength: tokens.spacingSmall)
+
+                Button {
+                    searchHistory.clearAll()
+                } label: {
+                    Text("Clear")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tokens.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear recent searches")
+            }
+
+            LazyVStack(spacing: tokens.spacingSmall) {
+                ForEach(searchHistory.entries, id: \.id) { entry in
+                    HStack(spacing: tokens.spacingSmall) {
+                        Button {
+                            query = entry.title
+                        } label: {
+                            HStack(spacing: tokens.spacingMedium) {
+                                Image(systemName: entry.systemImage)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(tokens.accent)
+                                    .frame(width: 36, height: 36)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                                            .fill(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                                    )
+                                    .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.title)
+                                        .font(.body.weight(.medium))
+                                        .foregroundColor(tokens.primaryText)
+                                        .lineLimit(1)
+
+                                    if !entry.subtitle.isEmpty {
+                                        Text(entry.subtitle)
+                                            .font(.caption)
+                                            .foregroundColor(tokens.secondaryText)
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                Spacer(minLength: 4)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Search \(entry.title)")
+                        .accessibilityHint("Fills the search field with \(entry.title)")
+
+                        Button {
+                            searchHistory.remove(entry)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(tokens.secondaryText)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                                .accessibilityHidden(true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(entry.title) from recent searches")
+                    }
+                    .padding(.leading, tokens.spacingMedium)
+                    .padding(.trailing, tokens.spacingSmall)
+                    .padding(.vertical, 6)
+                    .astralCardChrome(tokens: tokens)
+                }
+            }
+        }
+    }
+
+    private var resultTypeFilterRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: tokens.spacingSmall) {
+                ForEach(SearchResultTypeFilter.allCases, id: \.id) { filter in
+                    let isSelected = selectedTypeFilter == filter
+                    Button {
+                        selectedTypeFilter = filter
+                    } label: {
+                        Text(filter.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(isSelected ? tokens.onAccent : tokens.primaryText)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(
+                                Capsule()
+                                    .fill(
+                                        isSelected
+                                            ? tokens.accent
+                                            : tokens.resolvedSurface(reduceTransparency: reduceTransparency)
+                                    )
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(
+                                        !isSelected && tokens.showsCardHairline ? tokens.hairline : .clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Filter search by \(filter.title)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var searchResultsSection: some View {
         let matchedTracks = outcome?.tracks ?? []
         let matchedCards = outcome?.cards ?? []
+        let isFilterSupported = selectedTypeFilter.isSupported(
+            hasTypedSearchProvider: catalog.hasTypedSearchProvider,
+            isMock: catalog.isMock
+        )
 
-        if let searchError {
+        if !isFilterSupported {
+            unsupportedSearchTypeView
+        } else if let searchError {
             searchErrorView(message: searchError)
         } else if isSearching && outcome == nil {
             HStack(spacing: tokens.spacingSmall) {
@@ -323,7 +495,7 @@ struct SearchView: View {
         } else {
             if !matchedTracks.isEmpty {
                 VStack(alignment: .leading, spacing: tokens.spacingSmall) {
-                    Text("Songs")
+                    Text(selectedTypeFilter == .episodes ? "Episodes" : "Songs")
                         .font(.title3)
                         .astralTitleStyle(tokens: tokens)
                         .foregroundColor(tokens.primaryText)
@@ -331,7 +503,13 @@ struct SearchView: View {
 
                     LazyVStack(spacing: tokens.spacingSmall) {
                         ForEach(Array(matchedTracks.enumerated()), id: \.offset) { index, track in
-                            TrackRowView(track: track, queueContext: matchedTracks, queueIndex: index)
+                            let source = outcome?.trackSources[track.id] ?? SearchMediaSource.infer(fromURI: track.id)
+                            TrackRowView(
+                                track: track,
+                                queueContext: matchedTracks,
+                                queueIndex: index,
+                                sourceBadge: source == .unknown ? nil : source.shortBadge
+                            )
                         }
                     }
                 }
@@ -339,7 +517,7 @@ struct SearchView: View {
 
             if !matchedCards.isEmpty {
                 VStack(alignment: .leading, spacing: tokens.spacingSmall) {
-                    Text("Catalog")
+                    Text(catalogSectionTitle)
                         .font(.title3)
                         .astralTitleStyle(tokens: tokens)
                         .foregroundColor(tokens.primaryText)
@@ -347,7 +525,8 @@ struct SearchView: View {
 
                     LazyVStack(spacing: tokens.spacingSmall) {
                         ForEach(matchedCards, id: \.id) { card in
-                            catalogResultRow(card)
+                            let source = outcome?.cardSources[card.id] ?? SearchMediaSource.infer(fromURI: card.id)
+                            catalogResultRow(card, source: source)
                         }
                     }
                 }
@@ -355,19 +534,92 @@ struct SearchView: View {
         }
     }
 
-    private func catalogResultRow(_ card: MediaCardItem) -> some View {
+    private var catalogSectionTitle: String {
+        switch selectedTypeFilter {
+        case .albums:
+            return "Albums"
+        case .playlists:
+            return "Playlists"
+        case .artists:
+            return "Artists"
+        case .podcasts:
+            return "Podcasts"
+        case .all, .songs, .episodes:
+            return "Catalog"
+        }
+    }
+
+    private var unsupportedSearchTypeView: some View {
+        VStack(spacing: tokens.spacingMedium) {
+            Image(systemName: "sparkle.magnifyingglass")
+                .font(.system(size: 32, weight: .regular))
+                .foregroundColor(tokens.accent)
+                .accessibilityHidden(true)
+
+            Text("\(selectedTypeFilter.title) Search Coming Soon")
+                .font(.headline)
+                .astralTitleStyle(tokens: tokens)
+                .foregroundColor(tokens.primaryText)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+
+            Text("The connected music service currently searches songs, albums, and playlists. Switch to All, Songs, Albums, or Playlists.")
+                .font(.subheadline)
+                .foregroundColor(tokens.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                selectedTypeFilter = .all
+            } label: {
+                Text("Show All Results")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(tokens.onAccent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: tokens.controlCornerRadius, style: .continuous)
+                            .fill(tokens.accent)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show all search results")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+        .padding(.horizontal, tokens.spacingMedium)
+        .astralCardChrome(tokens: tokens)
+    }
+
+    private func catalogResultRow(_ card: MediaCardItem, source: SearchMediaSource) -> some View {
         Button {
+            searchHistory.recordCard(card)
             router.handleRoute(for: card)
         } label: {
             HStack(spacing: tokens.spacingMedium) {
                 catalogArtwork(for: card)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(card.title)
-                        .font(.body.weight(.medium))
-                        .foregroundColor(tokens.primaryText)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        Text(card.title)
+                            .font(.body.weight(.medium))
+                            .foregroundColor(tokens.primaryText)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .multilineTextAlignment(.leading)
+
+                        if source != .unknown {
+                            Text(source.shortBadge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(tokens.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(tokens.accent.opacity(0.16))
+                                )
+                        }
+                    }
 
                     Text(card.subtitle)
                         .font(.subheadline)
@@ -389,7 +641,7 @@ struct SearchView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(card.title), \(card.subtitle)")
+        .accessibilityLabel("\(card.title), \(card.subtitle)\(source == .unknown ? "" : ", \(source.displayLabel)")")
         .accessibilityHint("Opens \(card.title)")
     }
 

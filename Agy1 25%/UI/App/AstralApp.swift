@@ -11,6 +11,9 @@ struct AstralApp: App {
     @StateObject private var playback: PlaybackStore
     @StateObject private var catalog: CatalogStore
     @StateObject private var library: LibraryStore
+    @StateObject private var libraryOrg: LibraryOrganizationStore
+    @StateObject private var playlistEditor: PlaylistEditingStore
+    @StateObject private var searchHistory: SearchHistoryStore
     @StateObject private var lookStore: LookStore
     @StateObject private var updateStore: AppUpdateStore
 
@@ -23,6 +26,9 @@ struct AstralApp: App {
         _playback = StateObject(wrappedValue: PlaybackStore(registry: registry))
         _catalog = StateObject(wrappedValue: CatalogStore(registry: registry))
         _library = StateObject(wrappedValue: LibraryStore(registry: registry))
+        _libraryOrg = StateObject(wrappedValue: LibraryOrganizationStore())
+        _playlistEditor = StateObject(wrappedValue: PlaylistEditingStore())
+        _searchHistory = StateObject(wrappedValue: SearchHistoryStore())
         _lookStore = StateObject(wrappedValue: LookStore())
         _updateStore = StateObject(wrappedValue: AppUpdateStore())
         if AstralDiagnosticsConfig.isEnabled {
@@ -44,6 +50,9 @@ struct AstralApp: App {
                 .environmentObject(playback)
                 .environmentObject(catalog)
                 .environmentObject(library)
+                .environmentObject(libraryOrg)
+                .environmentObject(playlistEditor)
+                .environmentObject(searchHistory)
                 .environmentObject(lookStore)
                 .environmentObject(updateStore)
                 .tint(lookStore.tokens.accent)

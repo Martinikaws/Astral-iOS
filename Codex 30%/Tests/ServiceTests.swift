@@ -128,8 +128,8 @@ final class ServiceTests: XCTestCase {
         try service.enqueue(first)
         let original = service.queue
         do {
-            try await service.play([first, song("ytmusic:track:abcdefghijk")])
-            XCTFail("A mixed provider queue requires an authorized URL for the other provider")
+            try await service.play([first, song("unsupported:track:abcdefghijk")])
+            XCTFail("Unsupported providers require an authorized URL")
         } catch { XCTAssertEqual(error as? PlaybackFailure, .wrongProvider) }
         XCTAssertEqual(service.signInState, .idle)
         XCTAssertEqual(service.queue, original)
@@ -185,10 +185,10 @@ final class ServiceTests: XCTestCase {
         let youtube = AstralCoreService(provider: .youtubeMusic)
         XCTAssertTrue(spotify.libraryCapabilities.canRead)
         XCTAssertTrue(spotify.libraryCapabilities.canWriteTrackLikes)
-        XCTAssertFalse(youtube.libraryCapabilities.canRead)
+        XCTAssertTrue(youtube.libraryCapabilities.canRead)
         XCTAssertFalse(youtube.libraryCapabilities.canWriteTrackLikes)
         do {
-            _ = try await youtube.likedTracks()
+            _ = try await youtube.libraryCollections(kind: .album)
             XCTFail("Expected unsupported provider")
         } catch { XCTAssertEqual(CoreProviderFailure.from(error), .libraryUnavailable) }
         do {

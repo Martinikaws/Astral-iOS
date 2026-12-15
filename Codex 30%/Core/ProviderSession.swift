@@ -32,7 +32,7 @@ enum ProviderSession: Sendable {
     var libraryCapabilities: LibraryCapabilities {
         switch self {
         case .spotify: return LibraryCapabilities(canRead: true, canWriteTrackLikes: true)
-        case .youtubeMusic: return LibraryCapabilities(canRead: false, canWriteTrackLikes: false)
+        case .youtubeMusic: return LibraryCapabilities(canRead: true, canWriteTrackLikes: false)
         }
     }
 
@@ -73,10 +73,10 @@ enum ProviderSession: Sendable {
         case .spotify(let session):
             try await session.play(song)
         case .youtubeMusic(let session):
-            guard session.isSignedIn else { throw CatalogFailure.signedOut }
+            guard session.canUsePlayer else { throw CatalogFailure.signedOut }
             try session.openTrack(song)
             try await session.page.waitUntilReady()
-            guard session.isSignedIn else { throw CatalogFailure.signedOut }
+            guard session.canUsePlayer else { throw CatalogFailure.signedOut }
             try await session.startSelectedTrack()
         }
     }

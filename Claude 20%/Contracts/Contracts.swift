@@ -25,17 +25,16 @@ extension SpotifyWebSession: CatalogService {
 // MARK: - UI models from core models
 
 extension TrackItem {
-    /// shortcut: album title and artwork are not in CatalogSong yet; the UI shows its fallback until Codex adds them.
     init(_ song: CatalogSong) {
         self.init(
             id: song.uri,
             title: song.title,
             artistName: song.artists.joined(separator: ", "),
-            albumTitle: "",
+            albumTitle: song.albumTitle,
             durationSeconds: song.durationSeconds,
-            isExplicit: false,
+            isExplicit: song.isExplicit,
             accentHex: Self.stableAccent(for: song.uri),
-            artworkURL: nil
+            artworkURL: song.artworkURL
         )
     }
 
@@ -57,7 +56,7 @@ extension MediaCardItem {
             subtitle: isAlbum ? "Album" : "Playlist",
             systemImage: isAlbum ? "square.stack" : "music.note.list",
             accentHex: 0x3A4A6B,
-            artworkURL: nil
+            artworkURL: collection.artworkURL
         )
     }
 }
@@ -85,5 +84,44 @@ extension PlaybackSnapshot {
         self.init(trackID: state.videoID.map { "ytmusic:track:" + $0 }, isPaused: state.paused,
                   isBuffering: state.buffering, isAd: state.ad,
                   position: state.position, duration: state.duration)
+    }
+}
+
+// MARK: - Provider-backed storage outbox (app target)
+
+extension CoreProviderFailure: LibraryOutboxErrorClassifiable {
+    public var outboxFailureCategory: LibraryOutboxFailure {
+        switch self {
+        case .offline, .timedOut, .rateLimited, .pageChanged, .bridgeUnavailable,
+             .pageLoadTimedOut, .pageLoadFailed, .http(408), .http(429): return .network
+        case .signInRequired, .permissionDenied, .http(401), .http(403): return .session
+        case .invalidRequest, .providerRejected, .http(400), .http(404), .http(410): return .refused
+        default: return .server
+        }
+    }
+}
+
+extension AstralCoreService {
+    /// Capture the outbox partition once. Validate the live account again before each write.
+    public var libraryOutboxSender: ClosureLibraryOutboxSender? {
+        guard provider == .spotify, signInState == .signedIn, let id = accountIdentifier,
+              let scope = AstralAccountScope(provider: .spotify, accountId: id) else { return nil }
+        return ClosureLibraryOutboxSender(send: { [weak self] uri, saved in
+            guard let self else { throw CoreProviderFailure.signInRequired }
+            try await self.sendOutboxItem(uri: uri, saved: saved, account: id)
+        }, accountId: { scope.storageKey })
+    }
+
+    private func sendOutboxItem(uri: String, saved: Bool, account: String) async throws {
+        guard accountIdentifier == account, signInState == .signedIn else { throw CoreProviderFailure.signInRequired }
+        do {
+            // A previous attempt may already have reached the account.
+            let current = try await isLibraryItemSaved(uri: uri)
+            guard accountIdentifier == account, signInState == .signedIn else { throw CoreProviderFailure.signInRequired }
+            if current != saved { try await setLibraryItemSaved(saved, uri: uri) }
+        } catch {
+            guard let failure = CoreProviderFailure.from(error) else { throw CancellationError() }
+            throw failure
+        }
     }
 }

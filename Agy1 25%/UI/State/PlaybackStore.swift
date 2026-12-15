@@ -87,6 +87,17 @@ struct LibraryFeedbackBanner: Equatable, Identifiable {
     }
 }
 
+/// Local protocol stub for Codex's upcoming Round 2 queue shuffle/repeat/Smart Shuffle API
+/// (see `Codex 30%/ROUND2-API-REQUESTS.md` §4).
+@MainActor
+protocol QueueModeServiceProtocol: AnyObject {
+    var canShuffle: Bool { get }
+    var canSmartShuffle: Bool { get }
+    var canRepeat: Bool { get }
+    func setShuffle(_ enabled: Bool, smart: Bool) async throws
+    func setRepeatMode(_ mode: RepeatMode) async throws
+}
+
 @MainActor
 final class PlaybackStore: ObservableObject {
     @Published var currentTrack: TrackItem?
@@ -99,6 +110,10 @@ final class PlaybackStore: ObservableObject {
     @Published var currentTimeSeconds: Double = 0
     @Published var queue: [TrackItem]
     @Published private(set) var currentQueueIndex: Int?
+    @Published private(set) var manualQueuedOccurrenceIDs: Set<String> = []
+
+    /// Optional Round 2 queue mode provider (Codex hook).
+    var queueModeService: (any QueueModeServiceProtocol)?
     @Published var playbackSpeed: PodcastPlaybackSpeed = .x1_0
     @Published var sleepTimer: SleepTimerOption = .off
     @Published var savedEpisodeIDs: Set<String>
@@ -164,7 +179,30 @@ final class PlaybackStore: ObservableObject {
 
     /// The core has no shuffle or repeat yet (Codex `AstralPlaybackQueue` plays in order and stops at the end).
     /// TODO: expose shuffle/repeat in the core, then drop this flag.
-    var supportsShuffleRepeat: Bool { !isLive }
+    var supportsShuffleRepeat: Bool {
+        if !isLive { return true }
+        return (queueModeService?.canShuffle ?? false) || (queueModeService?.canRepeat ?? false)
+    }
+
+    var supportsSmartShuffle: Bool {
+        queueModeService?.canSmartShuffle ?? false
+    }
+
+    /// Invokes Codex's Round 2 Smart Shuffle hook when supported by the active provider.
+    func toggleSmartShuffle() {
+        guard let queueModeService, queueModeService.canSmartShuffle, !isAdPlaying else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await queueModeService.setShuffle(true, smart: true)
+                self.isShuffled = true
+            } catch {
+                self.report(error)
+            }
+        }
+    }
 
     /// Whether the active provider supports reading/writing track likes (`libraryCapabilities.canWriteTrackLikes`).
     /// Release builds without a core never expose local sample likes.
@@ -213,6 +251,7 @@ final class PlaybackStore: ObservableObject {
         currentTrack = nil
         queue = []
         currentQueueIndex = nil
+        manualQueuedOccurrenceIDs = []
         isPlaying = false
         isBuffering = false
         isAdPlaying = false
@@ -1183,9 +1222,55 @@ final class PlaybackStore: ObservableObject {
         }
     }
 
+    /// Upcoming entries explicitly added via Play Next / Add to Queue / swipe-to-queue.
+    var manualQueuedEntries: [QueueEntryItem] {
+        let entries = queueEntries
+        let split = QueueSectionsLogic.splitUpcoming(
+            allOccurrenceIDs: entries.map(\.id),
+            currentIndex: resolvedCurrentQueueIndex,
+            manualQueuedIDs: manualQueuedOccurrenceIDs
+        )
+        return split.manualQueued.compactMap { descriptor in
+            entries.indices.contains(descriptor.queueIndex) ? entries[descriptor.queueIndex] : nil
+        }
+    }
+
+    /// Remaining upcoming entries from the active playback context (album, playlist, or search).
+    var contextUpcomingEntries: [QueueEntryItem] {
+        let entries = queueEntries
+        let split = QueueSectionsLogic.splitUpcoming(
+            allOccurrenceIDs: entries.map(\.id),
+            currentIndex: resolvedCurrentQueueIndex,
+            manualQueuedIDs: manualQueuedOccurrenceIDs
+        )
+        return split.contextUpcoming.compactMap { descriptor in
+            entries.indices.contains(descriptor.queueIndex) ? entries[descriptor.queueIndex] : nil
+        }
+    }
+
+    private var resolvedCurrentQueueIndex: Int? {
+        if let currentQueueIndex, queue.indices.contains(currentQueueIndex) {
+            return currentQueueIndex
+        }
+        if let currentTrack {
+            return queue.firstIndex(where: { $0.id == currentTrack.id })
+        }
+        return nil
+    }
+
+    /// Removes all manually queued upcoming items while leaving the playing track and context queue intact.
+    func clearManualQueue() {
+        let indices = IndexSet(manualQueuedEntries.map(\.index))
+        manualQueuedOccurrenceIDs = []
+        guard !indices.isEmpty else { return }
+        removeQueueItems(at: indices)
+    }
+
     func playNext(_ track: TrackItem) {
+        let previousIDs = Set(queueEntries.map(\.id))
         if isLive {
             liveEnqueue(track, playNext: true)
+            recordAddedManualOccurrences(previousIDs: previousIDs, trackID: track.id)
             return
         }
         if currentTrack?.id == track.id {
@@ -1199,11 +1284,14 @@ final class PlaybackStore: ObservableObject {
         } else {
             queue.insert(track, at: 0)
         }
+        recordAddedManualOccurrences(previousIDs: previousIDs, trackID: track.id)
     }
 
     func addToQueue(_ track: TrackItem) {
+        let previousIDs = Set(queueEntries.map(\.id))
         if isLive {
             liveEnqueue(track, playNext: false)
+            recordAddedManualOccurrences(previousIDs: previousIDs, trackID: track.id)
             return
         }
         if currentTrack?.id == track.id {
@@ -1214,6 +1302,22 @@ final class PlaybackStore: ObservableObject {
         if let currentTrack {
             currentQueueIndex = queue.firstIndex(where: { $0.id == currentTrack.id })
         }
+        recordAddedManualOccurrences(previousIDs: previousIDs, trackID: track.id)
+    }
+
+    private func recordAddedManualOccurrences(previousIDs: Set<String>, trackID: String) {
+        let entries = queueEntries
+        let added = entries.filter { $0.track.id == trackID && !previousIDs.contains($0.id) }
+        if let firstAdded = added.last {
+            manualQueuedOccurrenceIDs.insert(firstAdded.id)
+        } else if let matching = entries.last(where: { $0.track.id == trackID }) {
+            manualQueuedOccurrenceIDs.insert(matching.id)
+        }
+        manualQueuedOccurrenceIDs = QueueSectionsLogic.prunedManualIDs(
+            manualQueuedOccurrenceIDs,
+            allOccurrenceIDs: entries.map(\.id),
+            currentIndex: resolvedCurrentQueueIndex
+        )
     }
 
     private func liveMove(from source: Int, to destination: Int) {
