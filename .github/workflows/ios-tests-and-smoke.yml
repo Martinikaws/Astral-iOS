@@ -169,6 +169,16 @@ jobs:
             grep -hE "Executed [0-9]+ tests" "$OUT"/tests-*.log 2>/dev/null | tail -n 4 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Upload the simulator app zip on its own
+        if: steps.simzip.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Astral-simulator-app
+          path: ci-out/Astral-simulator-app.zip
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
       - name: Upload logs and screenshots
         if: always()
         uses: actions/upload-artifact@v6
