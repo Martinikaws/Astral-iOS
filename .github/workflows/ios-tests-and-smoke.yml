@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   tests-and-smoke:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       SPEC_DIR: "Agy2 25%/Build"
       OUT: ${{ github.workspace }}/ci-out
