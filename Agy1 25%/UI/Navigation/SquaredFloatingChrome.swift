@@ -406,6 +406,8 @@ struct SquaredPlayerOverlayView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var lyricTools: LyricToolsStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -525,6 +527,8 @@ struct SquaredPlayerOverlayView: View {
             NowPlayingLyricsSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
+                .environmentObject(storage)
+                .environmentObject(lyricTools)
                 .astralMediumLargeSheetPresentation()
         }
     }

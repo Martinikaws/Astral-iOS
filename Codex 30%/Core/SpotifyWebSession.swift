@@ -13,11 +13,13 @@ final class SpotifyWebSession {
         let position: TimeInterval
         let duration: TimeInterval
         var ad = false
+        var speed: Double = 1
     }
 
     private var requestedTrack: (uri: String, generation: Int)?
     private var selectionRevision = 0
     private var likeWrites = Set<String>()
+    var matchImportedSong: (String, String?) -> CatalogSong? = { _, _ in nil }
     let page: ProviderPage
     private let searchHash: String
 
@@ -155,7 +157,8 @@ final class SpotifyWebSession {
             let answer = try await catalog("fetchPlaylistContents",
                 hash: "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf",
                 variables: playlistVariables)
-            return try CatalogRead.spotifyCollectionPage(answer, playlist: true, offset: offset, limit: limit)
+            return try CatalogRead.spotifyCollectionPage(answer, playlist: true, offset: offset, limit: limit,
+                                                          imported: matchImportedSong)
         default:
             throw CatalogFailure.malformed
         }
@@ -305,7 +308,20 @@ final class SpotifyWebSession {
             throw CatalogFailure.malformed
         }
         return PlaybackState(uri: answer["uri"] as? String, paused: paused,
-            buffering: buffering, position: position, duration: duration, ad: answer["ad"] as? Bool ?? false)
+            buffering: buffering, position: position, duration: duration, ad: answer["ad"] as? Bool ?? false,
+            speed: answer["speed"] as? Double ?? 1)
+    }
+
+    func setEpisodeSpeed(_ speed: Double) async throws {
+        guard let requestedTrack, requestedTrack.generation == page.channel.generation,
+              CatalogRead.spotifyID(requestedTrack.uri, kind: "episode"),
+              EpisodePlayback.validSpeed(speed) else { throw PlaybackFailure.unavailable }
+        _ = try await page.request("episodeSpeed", args: ["uri": requestedTrack.uri, "speed": speed])
+    }
+
+    func setQuality(_ quality: CoreStreamingQuality) async throws -> Bool {
+        let result = try await page.request("quality", args: ["level": quality.rawValue])
+        return result as? Bool == true
     }
 
     func pause() async throws { try await transport("pause") }
@@ -432,7 +448,31 @@ final class SpotifyWebSession {
                 const list = (await ownedLists()).find(row => row.uri === uri);
                 if (!list?.owner && !(addOnly && list?.canAdd)) throw {status: 403};
             };
+            const episodeURI = uri => typeof uri === "string" && /^spotify:episode:[A-Za-z0-9]{22}$/.test(uri);
+            const savedEpisodes = async () => {
+                const items = await required("CollectionPlatformAPI").get("listenlater");
+                if (!Array.isArray(items)) throw new Error("Missing episode list");
+                return items.filter(row => episodeURI(row?.uri))
+                    .sort((a, b) => Number(b.addTime || 0) - Number(a.addTime || 0))
+                    .map(row => row.uri);
+            };
             const membership = async ({uri, saved}) => {
+                if (episodeURI(uri)) {
+                    if (typeof saved === "boolean") {
+                        const collection = required("CollectionPlatformAPI");
+                        return accepted(await collection[saved ? "add" : "remove"]("listenlater", [uri]));
+                    }
+                    try { return (await savedEpisodes()).includes(uri); }
+                    catch (error) {
+                        const status = Number(error?.status || error?.response?.status || error?.statusCode);
+                        if (status >= 400) throw error;
+                        // Some Web Player versions throw on an empty listen-later set.
+                        // Require a Boolean membership result before treating it as empty.
+                        const result = await required("LibraryAPI").contains(uri);
+                        if (!Array.isArray(result) || typeof result[0] !== "boolean") throw error;
+                        return result[0];
+                    }
+                }
                 if (playlistURI(uri)) {
                     if (typeof saved !== "boolean") return (await ownedLists()).some(row => row.uri === uri);
                     const root = required("RootlistAPI");
@@ -492,6 +532,7 @@ final class SpotifyWebSession {
                     return body?.mediaItems?.find(row => playlistURI(row.uri))?.uri || null;
                 },
                 membership,
+                savedEpisodes,
                 "playlist.lists": ownedLists,
                 "playlist.access": async ({uri}) => {
                     if (!playlistURI(uri)) throw new Error("Invalid playlist");
@@ -554,7 +595,8 @@ final class SpotifyWebSession {
                     if (!["searchTracks", "searchAlbums", "searchPlaylists", "getAlbum", "fetchPlaylistContents",
                         "libraryV3", "fetchLibraryTracks", "home", "browseAll", "browsePage", "queryWhatsNewFeed",
                         "searchArtists", "searchPodcasts", "searchFullEpisodes", "searchUsers", "queryArtistOverview",
-                        "queryArtistDiscographyAll", "fetchPlaylist", "profileAttributes"].includes(args.name) ||
+                        "queryArtistDiscographyAll", "fetchPlaylist", "profileAttributes",
+                        "queryShowMetadataV2", "queryPodcastEpisodes", "getEpisodeOrChapter"].includes(args.name) ||
                         !/^[a-f0-9]{64}$/.test(args.hash)) throw new Error("Invalid operation");
                     return platform.getGraphQLLoader()({
                         name: args.name, operation: "query", sha256Hash: args.hash, value: null
@@ -570,9 +612,21 @@ final class SpotifyWebSession {
                 "library.add": args => changeLike("add", args),
                 "library.remove": args => changeLike("remove", args),
                 play: async args => {
-                    if (!validTrack(args.uri)) throw new Error("Invalid track");
-                    await player("play").play({uri: args.uri}, {}, {});
-                    return true;
+                    if (!validTrack(args.uri) && !episodeURI(args.uri)) throw new Error("Invalid item");
+                    return accepted(await player("play").play({uri: args.uri}, {}, {}));
+                },
+                episodeSpeed: async args => {
+                    if (!episodeURI(args.uri) ||
+                        ![0.75, 1, 1.25, 1.5, 1.75, 2].includes(args.speed)) throw new Error("Invalid speed");
+                    return accepted(await selectedPlayer("setSpeed", args).setSpeed(args.speed));
+                },
+                quality: async ({level}) => {
+                    if (!["auto", "low", "normal", "high", "very_high"].includes(level)) return false;
+                    const engine = service("PlayerSDK")?.harmony;
+                    const output = typeof engine?._streamer?.setMediaPlaybackQuality === "function"
+                        ? engine._streamer : engine;
+                    if (typeof output?.setMediaPlaybackQuality !== "function") return false;
+                    return Boolean(await output.setMediaPlaybackQuality({audio: level}));
                 },
                 state: () => {
                     const state = player("getState").getState();
@@ -589,6 +643,7 @@ final class SpotifyWebSession {
                         ad: isAd(state.item),
                         paused: !!state.isPaused,
                         buffering: !!state.isBuffering,
+                        speed,
                         position: duration > 0 ? Math.min(duration, position) : position,
                         duration
                     };
@@ -603,8 +658,7 @@ final class SpotifyWebSession {
                 },
                 seek: async args => {
                     if (!Number.isSafeInteger(args.milliseconds) || args.milliseconds < 0) throw new Error();
-                    await selectedPlayer("seekTo", args).seekTo(args.milliseconds);
-                    return true;
+                    return accepted(await selectedPlayer("seekTo", args).seekTo(args.milliseconds));
                 }
             };
             const endedMedia = new WeakSet();
@@ -641,7 +695,7 @@ final class SpotifyWebSession {
                         const status = Number(error?.status || error?.response?.status || error?.statusCode);
                         const reason = ["playerUnavailable", "libraryUnavailable", "libraryBusy", "bridgeUnavailable"]
                             .includes(error?.reason) ? error.reason : null;
-                        post({type: "result", id, ok: false, status: [401,403,429].includes(status) ? status : 0, reason});
+                        post({type: "result", id, ok: false, status: [401,403,404,410,429].includes(status) ? status : 0, reason});
                     }
                 }
             };

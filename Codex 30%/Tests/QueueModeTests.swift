@@ -83,6 +83,43 @@ final class QueueModeTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoredDownloadSelectionDoesNotStartWebKitWhenFileIsMissing() async throws {
+        let store = FixtureQueueStore()
+        let service = AstralCoreService(provider: .spotify, queueStore: store)
+        let key = try XCTUnwrap(QueueCheckpoint.scope(provider: "open.spotify.com", identifier: "listener"))
+        let queue = try AstralPlaybackQueue([entry("saved")])
+        let pinned = try XCTUnwrap(QueueCheckpoint(queue: queue, owner: key, elapsed: 15, requestedSource: .download))
+        let data = try JSONEncoder().encode(pinned)
+        store.values[key] = try JSONDecoder().decode(QueueCheckpoint.self, from: data)
+        service.bindQueueAccount("listener")
+        do {
+            try await service.resume()
+            XCTFail("An explicit download choice cannot fall back to streaming")
+        } catch { XCTAssertEqual(error as? PlaybackFailure, .unavailable) }
+        XCTAssertEqual(service.session.page.phase, .idle)
+        XCTAssertNil(service.activePlaybackSource)
+        XCTAssertEqual(service.availablePlaybackSources, [.automatic, .provider])
+        try await service.selectPlaybackSource(.provider)
+        XCTAssertEqual(store.values[key]?.requestedSource, .provider)
+        XCTAssertEqual(store.values[key]?.seconds, 15)
+        XCTAssertEqual(service.session.page.phase, .idle)
+        try await service.selectPlaybackSource(.automatic)
+        XCTAssertNil(store.values[key]?.requestedSource)
+        let legacy = try JSONEncoder().encode(XCTUnwrap(store.values[key]))
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("requestedSource"))
+        XCTAssertEqual(try JSONDecoder().decode(QueueCheckpoint.self, from: legacy).restore(owner: key), service.queue)
+    }
+
+    @MainActor
+    func testAutoplayPreferenceCanBeAppliedBeforeTheFirstQueue() async throws {
+        let service = AstralCoreService(provider: .spotify, queueStore: FixtureQueueStore())
+        try service.setAutoplay(true)
+        try service.enqueue(song("one"))
+        XCTAssertTrue(service.queue.autoplay)
+        XCTAssertEqual(service.session.page.phase, .idle)
+    }
+
+    @MainActor
     func testRestoreIsCuedAndAccountBoundAndSignOutClearsCheckpoint() async throws {
         let store = FixtureQueueStore()
         let service = AstralCoreService(provider: .spotify, queueStore: store)

@@ -266,6 +266,8 @@ struct TabletLyricsView: View {
 
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var lyricTools: LyricToolsStore
     @Environment(\.tabletMetrics) private var tabletMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -297,7 +299,10 @@ struct TabletLyricsView: View {
     private var currentPositionMs: Int64 {
         let seconds = playback.currentTimeSeconds
         guard seconds.isFinite, seconds > 0 else { return 0 }
-        return Int64((seconds * 1000.0).rounded())
+        let baseMs = Int64((seconds * 1000.0).rounded())
+        guard let trackID = currentTrack?.id else { return baseMs }
+        let offset = lyricTools.offsetMs(for: trackID)
+        return LyricToolsLogic.effectivePositionMs(playbackMs: baseMs, offsetMs: offset)
     }
 
     private var capsLyricColumnWidth: Bool {

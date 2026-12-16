@@ -16,8 +16,11 @@ struct TrackRowView: View {
     let onMoveUpInPlaylist: (@MainActor () -> Void)?
     let onMoveDownInPlaylist: (@MainActor () -> Void)?
 
+    @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var playlistEditor: PlaylistEditingStore
+    @EnvironmentObject private var storage: AppStorageStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,6 +28,7 @@ struct TrackRowView: View {
     @State private var swipeOffsetX: CGFloat = 0
     @State private var pendingSwipeAction: SwipeToQueueAction = .none
     @State private var isAddToPlaylistPresented: Bool = false
+    @State private var isMediaInfoPresented: Bool = false
 
     init(
         track: TrackItem,
@@ -247,6 +251,35 @@ struct TrackRowView: View {
                 } label: {
                     Label("Add to Playlist…", systemImage: "text.badge.plus")
                 }
+
+                if playback.canStartRadio {
+                    Button {
+                        router.push(
+                            .radio(
+                                seedURI: track.id,
+                                title: track.title,
+                                accentHex: track.accentHex,
+                                artworkURL: track.artworkURL
+                            )
+                        )
+                    } label: {
+                        Label("Start Radio", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                }
+            }
+
+            if storage.canEnqueueProviderDownloads && DownloadTrackIDLogic.bareTrackID(from: track.id) != nil {
+                Button {
+                    storage.enqueueDownload(for: track)
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+            }
+
+            Button {
+                isMediaInfoPresented = true
+            } label: {
+                Label("Track Info & Credits", systemImage: "info.circle")
             }
 
             if let onMoveUpInPlaylist {
@@ -304,6 +337,14 @@ struct TrackRowView: View {
                 .environmentObject(playlistEditor)
                 .environmentObject(playback)
                 .environmentObject(lookStore)
+        }
+        .sheet(isPresented: $isMediaInfoPresented) {
+            MediaInfoSheetContainer(
+                data: MediaInfoData.from(
+                    track: track,
+                    providerName: session.core != nil ? session.selectedProvider.displayName : nil
+                )
+            )
         }
     }
 

@@ -144,6 +144,8 @@ final class PageChannel: ObservableObject {
                 switch message["status"] as? Int {
                 case 401: finish(id, with: .failure(CatalogFailure.expiredSession))
                 case 403: finish(id, with: .failure(CatalogFailure.forbidden))
+                case 404: finish(id, with: .failure(CatalogFailure.http(404)))
+                case 410: finish(id, with: .failure(CatalogFailure.http(410)))
                 case 429: finish(id, with: .failure(CatalogFailure.http(429)))
                 default:
                     switch message["reason"] as? String {

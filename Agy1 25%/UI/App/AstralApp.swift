@@ -16,6 +16,10 @@ struct AstralApp: App {
     @StateObject private var searchHistory: SearchHistoryStore
     @StateObject private var lookStore: LookStore
     @StateObject private var updateStore: AppUpdateStore
+    @StateObject private var storage: AppStorageStore
+    @StateObject private var localFiles: LocalFilesStore
+    @StateObject private var sponsorToast: SponsorBlockToastStore
+    @StateObject private var lyricTools: LyricToolsStore
 
     init() {
         // One registry shared by catalog, library, and playback: catalog & library register the core
@@ -31,6 +35,10 @@ struct AstralApp: App {
         _searchHistory = StateObject(wrappedValue: SearchHistoryStore())
         _lookStore = StateObject(wrappedValue: LookStore())
         _updateStore = StateObject(wrappedValue: AppUpdateStore())
+        _storage = StateObject(wrappedValue: AppStorageStore())
+        _localFiles = StateObject(wrappedValue: LocalFilesStore())
+        _sponsorToast = StateObject(wrappedValue: SponsorBlockToastStore())
+        _lyricTools = StateObject(wrappedValue: LyricToolsStore())
         if AstralDiagnosticsConfig.isEnabled {
             MetricKitDiagnosticsCollector.shared.start()
             DiagnosticArchiveBuilder.pruneStaleTemporaryArchives()
@@ -55,6 +63,10 @@ struct AstralApp: App {
                 .environmentObject(searchHistory)
                 .environmentObject(lookStore)
                 .environmentObject(updateStore)
+                .environmentObject(storage)
+                .environmentObject(localFiles)
+                .environmentObject(sponsorToast)
+                .environmentObject(lyricTools)
                 .tint(lookStore.tokens.accent)
                 .preferredColorScheme(.dark)
         }
@@ -70,6 +82,8 @@ struct RootFlowView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var lookStore: LookStore
     @EnvironmentObject private var updateStore: AppUpdateStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var sponsorToast: SponsorBlockToastStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isSignedIn: Bool {
@@ -119,7 +133,17 @@ struct RootFlowView: View {
             updateStore.checkOnLaunch()
         }
         .onChange(of: session.authStage) { stage in
-            if stage == .welcome { router.reset() }
+            if stage == .welcome {
+                router.reset()
+                storage.signOutAccount()
+            } else if case .signedIn = stage {
+                storage.activateAccount(
+                    provider: session.selectedProvider,
+                    accountId: session.core?.accountIdentifier,
+                    outboxSender: session.core?.libraryOutboxSender
+                )
+                playback.setAutoplay(storage.settings.autoplaySimilar)
+            }
         }
         .task(id: playback.isPlaying) {
             guard playback.isPlaying else { return }
@@ -138,6 +162,8 @@ struct RootFlowView: View {
         let playback = playback
         let catalog = catalog
         let library = library
+        let storage = storage
+        let sponsorToast = sponsorToast
         library.onLikedTracksLoaded = { [weak playback] tracks in
             playback?.recordKnownLikedTracks(tracks)
         }
@@ -148,10 +174,19 @@ struct RootFlowView: View {
             library?.applyConfirmedTrackLikeChange(track: track, isLiked: isLiked)
         }
         session.coreDidChange = { core in
+            storage.attach(core: core)
+            sponsorToast.attach(core: core)
+            playback.attachListenTracker(storage.isCoreOwnedCoordinator ? nil : storage.listenTracker)
             playback.attach(core: core)
             catalog.attach(core: core)
             library.attach(core: core)
+            if core != nil {
+                playback.setAutoplay(storage.settings.autoplaySimilar)
+            }
         }
+        storage.attach(core: session.core)
+        sponsorToast.attach(core: session.core)
+        playback.attachListenTracker(storage.isCoreOwnedCoordinator ? nil : storage.listenTracker)
         playback.attach(core: session.core)
         catalog.attach(core: session.core)
         library.attach(core: session.core)

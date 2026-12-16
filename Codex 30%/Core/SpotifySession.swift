@@ -50,10 +50,11 @@ struct SpotifySession {
     }
 
     static func webTrackURL(for song: CatalogSong) throws -> URL {
-        let prefix = "spotify:track:"
+        let kind = song.isPodcastEpisode ? "episode" : "track"
+        let prefix = "spotify:\(kind):"
         guard song.playable, song.uri.hasPrefix(prefix) else { throw CatalogFailure.malformed }
         let id = String(song.uri.dropFirst(prefix.count))
-        guard validID(id), let url = URL(string: "https://open.spotify.com/track/" + id) else {
+        guard validID(id), let url = URL(string: "https://open.spotify.com/\(kind)/" + id) else {
             throw CatalogFailure.malformed
         }
         return url

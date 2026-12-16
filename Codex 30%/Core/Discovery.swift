@@ -60,11 +60,15 @@ public struct CatalogArtistPage: Equatable, Sendable {
 // Persisted operation identifiers and response contracts from the v1.1.13 registry.
 // Only read operations go through authenticatedRead's single renewal.
 enum SpotifyQuery: String {
+    case queryShowMetadataV2, queryPodcastEpisodes, getEpisodeOrChapter
     case home, browseAll, browsePage, queryWhatsNewFeed, searchArtists, searchPodcasts, searchFullEpisodes, searchUsers
     case queryArtistOverview, queryArtistDiscographyAll, fetchPlaylist, profileAttributes, libraryV3
 
     var hash: String {
         switch self {
+        case .queryShowMetadataV2: return "b475447846f37cc426add800b995a7859c169c53c72b62de6338c0c40a5dacea"
+        case .queryPodcastEpisodes: return "3539d746cf882f3909660de40b4ef472b3f5893a0761d617c282541de5d412c5"
+        case .getEpisodeOrChapter: return "5f77db47e5a2ce6680330bb61317aa09e17ddd1d189513cb218e7cd3e43288be"
         case .home: return "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1"
         case .browseAll: return "dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"
         case .browsePage: return "f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"
@@ -131,6 +135,10 @@ extension CatalogRead {
                                 subtitle: "", artworkURL: artist.artworkURL, song: nil)
         }
         let kind: HomeFeedItemKind
+        if let episode = spotifyEpisode(item, fallbackURI: uri) {
+            return HomeFeedItem(uri: uri, kind: .episode, title: episode.song.title,
+                subtitle: episode.showName, artworkURL: episode.song.artworkURL, song: episode.song)
+        }
         if spotifyID(uri, kind: "show") { kind = .show }
         else if spotifyID(uri, kind: "episode") { kind = .episode }
         else if uri.hasPrefix("spotify:user:") { kind = .profile }

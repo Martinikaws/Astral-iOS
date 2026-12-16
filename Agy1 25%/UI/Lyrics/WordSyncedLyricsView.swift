@@ -2,6 +2,9 @@
 
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 struct WordSyncedLyricsView: View {
@@ -25,12 +28,15 @@ struct WordSyncedLyricsView: View {
 
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var lyricTools: LyricToolsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var showTranslations: Bool = false
     @State private var isAutoScrollEnabled: Bool = true
+    @State private var isToolsPresented: Bool = false
     @State private var loadState: LyricsLoadState = .idle
     @State private var loadedKey: LyricsLoadKey?
     @State private var reloadNonce: Int = 0
@@ -73,7 +79,10 @@ struct WordSyncedLyricsView: View {
     private var currentPositionMs: Int64 {
         let seconds = playback.currentTimeSeconds
         guard seconds.isFinite, seconds > 0 else { return 0 }
-        return Int64((seconds * 1000.0).rounded())
+        let baseMs = Int64((seconds * 1000.0).rounded())
+        guard let trackID = currentTrack?.id else { return baseMs }
+        let offset = lyricTools.offsetMs(for: trackID)
+        return LyricToolsLogic.effectivePositionMs(playbackMs: baseMs, offsetMs: offset)
     }
 
     private func activeAccent(for track: TrackItem?) -> Color {
@@ -120,6 +129,26 @@ struct WordSyncedLyricsView: View {
         }
         .onChange(of: currentTrack?.id) { _ in
             isAutoScrollEnabled = true
+        }
+        .onAppear {
+            #if canImport(UIKit)
+            if storage.settings.lyricsKeepScreenOn {
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
+            #endif
+        }
+        .onDisappear {
+            #if canImport(UIKit)
+            UIApplication.shared.isIdleTimerDisabled = false
+            #endif
+        }
+        .sheet(isPresented: $isToolsPresented) {
+            if let track = currentTrack {
+                LyricToolsSheetView(track: track, timeline: resolvedTimeline)
+                    .environmentObject(storage)
+                    .environmentObject(lyricTools)
+                    .astralMediumLargeSheetPresentation()
+            }
         }
     }
 
@@ -210,20 +239,53 @@ struct WordSyncedLyricsView: View {
         accent: Color
     ) -> some View {
         VStack(alignment: .leading, spacing: tokens.spacingSmall) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(.headline)
-                    .astralTitleStyle(tokens: tokens)
-                    .foregroundColor(tokens.primaryText)
-                    .lineLimit(2)
+                HStack(alignment: .center, spacing: tokens.spacingSmall) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.headline)
+                            .astralTitleStyle(tokens: tokens)
+                            .foregroundColor(tokens.primaryText)
+                            .lineLimit(2)
 
-                Text(track.artistName)
-                    .font(.subheadline)
-                    .foregroundColor(tokens.secondaryText)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+                        Text(track.artistName)
+                            .font(.subheadline)
+                            .foregroundColor(tokens.secondaryText)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        isToolsPresented = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                            let offset = lyricTools.offsetMs(for: track.id)
+                            if offset != 0 {
+                                Text(LyricToolsLogic.formatOffset(offset))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                            }
+                        }
+                        .foregroundColor(tokens.primaryText)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 36)
+                        .background(
+                            Capsule()
+                                .fill(reduceTransparency ? tokens.resolvedElevatedSurface(reduceTransparency: true) : tokens.surface)
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(tokens.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Lyric tools")
+                    .accessibilityHint("Adjust lyric timing offset, display options, or share lyrics")
+                }
 
             if let timeline {
                 if dynamicTypeSize.isAccessibilitySize {

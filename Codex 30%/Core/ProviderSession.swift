@@ -43,10 +43,7 @@ enum ProviderSession: Sendable {
 
     func validate(_ entry: AstralPlaybackQueue.Entry) throws {
         if let url = entry.authorizedURL {
-            let host: String?
-            if #available(iOS 16.0, *) { host = url.host(percentEncoded: false) }
-            else { host = url.host }
-            guard url.isFileURL || (url.scheme?.lowercased() == "https" && host != nil) else {
+            guard MediaAddress.isPlayable(url) else {
                 throw URLError(.unsupportedURL)
             }
             return
@@ -54,7 +51,7 @@ enum ProviderSession: Sendable {
         let uri = entry.song.uri
         switch self {
         case .spotify:
-            guard uri.hasPrefix("spotify:track:") else { throw PlaybackFailure.wrongProvider }
+            guard entry.song.source == .spotify else { throw PlaybackFailure.wrongProvider }
             _ = try SpotifySession.webTrackURL(for: entry.song)
         case .youtubeMusic:
             let prefix = "ytmusic:track:"

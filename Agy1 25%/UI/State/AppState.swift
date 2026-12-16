@@ -41,6 +41,11 @@ enum AppRoute: Hashable {
     case category(id: String, title: String, accentHex: UInt32, artworkURL: URL? = nil)
     case likedSongs
     case downloads
+    case localFiles
+    case recap
+    case liveRadio
+    case radio(seedURI: String, title: String, accentHex: UInt32, artworkURL: URL? = nil)
+    case podcastShow(id: String, title: String, publisher: String, accentHex: UInt32, artworkURL: URL? = nil)
     case recentlyPlayed
     case settings
 }

@@ -10,6 +10,9 @@ struct MainShellView: View {
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var sponsorToast: SponsorBlockToastStore
+    @EnvironmentObject private var lyricTools: LyricToolsStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -47,6 +50,7 @@ struct MainShellView: View {
                 VStack(spacing: 0) {
                     PlaybackErrorBanner()
                     LibraryFeedbackBannerView(onSignIn: { session.returnToSignIn() })
+                    SponsorBlockToastBanner()
                 }
             }
             .onChange(of: useTabletShell) { isTablet in
@@ -212,6 +216,9 @@ struct MainShellView: View {
                 .environmentObject(session)
                 .environmentObject(playback)
                 .environmentObject(lookStore)
+                .environmentObject(storage)
+                .environmentObject(sponsorToast)
+                .environmentObject(lyricTools)
         }
     }
 
@@ -244,11 +251,27 @@ struct MainShellView: View {
         case .likedSongs:
             LikedSongsView()
         case .downloads:
-            SimpleDestinationView(
-                title: "Downloads",
-                subtitle: downloadsSubtitle,
-                tracks: downloadsTracks,
-                accentHex: 0x1F6F54
+            DownloadsView()
+        case .localFiles:
+            LocalFilesView()
+        case .recap:
+            RecapScreenView(history: storage.listenHistory)
+        case .liveRadio:
+            LiveRadioView()
+        case let .radio(seedURI, title, accentHex, artworkURL):
+            RadioRouteView(
+                seedURI: seedURI,
+                seedTitle: title,
+                accentHex: accentHex,
+                artworkURL: artworkURL
+            )
+        case let .podcastShow(id, title, publisher, accentHex, artworkURL):
+            PodcastShowRouteView(
+                showID: id,
+                title: title,
+                publisher: publisher,
+                accentHex: accentHex,
+                artworkURL: artworkURL
             )
         case .recentlyPlayed:
             SimpleDestinationView(
@@ -260,24 +283,6 @@ struct MainShellView: View {
         case .settings:
             SettingsView()
         }
-    }
-
-    private var downloadsSubtitle: String {
-        #if DEBUG
-        if catalog.isMock {
-            return "Offline sample tracks"
-        }
-        #endif
-        return "Offline playback is not available yet"
-    }
-
-    private var downloadsTracks: [TrackItem] {
-        #if DEBUG
-        if catalog.isMock {
-            return Array(MockCatalog.tracks.prefix(3))
-        }
-        #endif
-        return []
     }
 
     private var recentlyPlayedTracks: [TrackItem] {

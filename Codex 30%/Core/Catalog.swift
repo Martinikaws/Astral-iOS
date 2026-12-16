@@ -22,11 +22,13 @@ public struct CatalogSong: Equatable, Sendable, Codable {
     public let playlistItemID: String?
 
     public var source: CoreMediaSource {
-        if uri.hasPrefix("spotify:track:") { return .spotify }
+        if uri.hasPrefix("spotify:track:") || isPodcastEpisode { return .spotify }
         if uri.hasPrefix("ytmusic:track:") { return .youtubeMusic }
         return .local
     }
 
+    public var isPodcastEpisode: Bool { CatalogRead.spotifyID(uri, kind: "episode") }
+    public var isLiveRadio: Bool { uri.hasPrefix("astral:radio:") }
     var durationSeconds: Int { Int(max(0, milliseconds) / 1000) }
 
     public init(uri: String, title: String, artists: [String], milliseconds: Int64, playable: Bool,
@@ -191,7 +193,7 @@ func authenticatedRead<Value>(
 }
 
 // Keep provider credentials on the original HTTPS endpoint.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -250,6 +252,10 @@ enum CatalogRead {
             }
             if status == 429 || code == "RESOURCE_EXHAUSTED" { failure = .http(429) }
             else if status == 403 || code == "FORBIDDEN" || code == "PERMISSION_DENIED" { failure = .forbidden }
+            else if failure == .provider {
+                if status == 410 { failure = .http(410) }
+                else if status == 404 || code == "NOT_FOUND" { failure = .http(404) }
+            }
         }
         return failure
     }
@@ -310,12 +316,18 @@ enum CatalogRead {
     }
 
     static func spotifyCollectionPage(_ answer: Object, playlist: Bool, offset: Int,
-                                      limit: Int) throws -> LibraryPage<CatalogSong> {
+                                      limit: Int, imported: (String, String?) -> CatalogSong? = { _, _ in nil })
+        throws -> LibraryPage<CatalogSong> {
         let path = playlist ? "data.playlistV2.content" : "data.albumUnion.tracksV2"
         return try spotifyPage(answer, path: path, offset: offset, limit: limit) { row in
-            spotifySong(row.path(playlist ? "itemV2.data" : "track"),
-                        uid: playlist ? row["uid"] as? String : nil,
-                        album: playlist ? nil : answer.path("data.albumUnion") as? Object)
+            let uid = playlist ? row["uid"] as? String : nil
+            let data = row.path(playlist ? "itemV2.data" : "track") as? Object
+            if playlist {
+                let uri = data?["uri"] as? String ?? row.path("itemV2._uri") as? String
+                if let uri, uri.hasPrefix("spotify:local:") { return imported(uri, uid) }
+                if let data, let episode = spotifyEpisode(data, fallbackURI: uri, uid: uid) { return episode.song }
+            }
+            return spotifySong(data, uid: uid, album: playlist ? nil : answer.path("data.albumUnion") as? Object)
         }
     }
 

@@ -16,6 +16,8 @@ struct QueueCheckpoint: Codable, Equatable, Sendable {
     let autoplay: Bool
     let contextURI: String?
     let seconds: TimeInterval
+    // Optional for version-one checkpoints written before source selection existed.
+    let requestedSource: CorePlaybackSource?
 
     static func scope(provider: String, identifier: String) -> String? {
         let id = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -24,25 +26,29 @@ struct QueueCheckpoint: Codable, Equatable, Sendable {
     }
 
     static func supported(_ song: CatalogSong) -> Bool {
-        if CatalogRead.spotifyID(song.uri, kind: "track") { return true }
+        if CatalogRead.spotifyID(song.uri, kind: "track") || song.isPodcastEpisode { return true }
         guard let id = try? CatalogRead.youtubeKey(song.uri, kind: "track") else { return false }
         return CatalogRead.validYouTubeID(id)
     }
 
     static func validContext(_ uri: String) -> Bool {
-        if uri == "spotify:collection:tracks" { return true }
+        if uri == "spotify:collection:tracks" || CatalogRead.spotifyID(uri, kind: "show") { return true }
         return ["album", "artist", "playlist"].contains {
             CatalogRead.spotifyID(uri, kind: $0) || (try? CatalogRead.youtubeKey(uri, kind: $0)) != nil
         }
     }
 
-    init?(queue: AstralPlaybackQueue, owner: String, elapsed: TimeInterval) {
-        guard !queue.entries.isEmpty, !owner.isEmpty else { return nil }
+    init?(queue: AstralPlaybackQueue, owner: String, elapsed: TimeInterval,
+          requestedSource: CorePlaybackSource = .automatic) {
+        guard !queue.entries.isEmpty, !owner.isEmpty, requestedSource != .authorized else { return nil }
         // Keep the selected occurrence even when the collection is larger than the cap.
         let lower = min(max(0, (queue.index ?? 0) - 10), max(0, queue.entries.count - Self.limit))
         let range = lower..<min(lower + Self.limit, queue.entries.count)
-        guard queue.entries[range].allSatisfy({ $0.authorizedURL == nil && Self.supported($0.song) }) else { return nil }
+        guard queue.entries[range].allSatisfy({
+            $0.authorizedURL == nil && !$0.requiresDownload && Self.supported($0.song)
+        }) else { return nil }
         self.owner = owner
+        self.requestedSource = requestedSource == .automatic ? nil : requestedSource
         version = 1
         songs = queue.entries[range].map { entry in
             let song = entry.song
@@ -70,7 +76,7 @@ struct QueueCheckpoint: Codable, Equatable, Sendable {
     }
 
     func restore(owner expected: String) throws -> AstralPlaybackQueue {
-        guard version == 1, expected == owner, seconds.isFinite, seconds >= 0,
+        guard version == 1, expected == owner, seconds.isFinite, seconds >= 0, requestedSource != .authorized,
               songs.allSatisfy(Self.supported), contextURI.map(Self.validContext) ?? true else {
             throw CatalogFailure.malformed
         }

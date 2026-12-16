@@ -15,13 +15,15 @@ public struct QueueModeCapabilities: Equatable, Sendable {
 public struct AstralPlaybackQueue: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let song: CatalogSong
-        /// Only supply a media URL the caller is authorized to play. A nil URL uses
-        /// the provider's player. A catalog or watch-page URI is never a media URL.
+        /// Only supply a media URL the caller is authorized to play. Without it,
+        /// Core can resolve an indexed download or the provider's player.
         let authorizedURL: URL?
+        let requiresDownload: Bool
 
-        init(_ song: CatalogSong, authorizedURL: URL? = nil) {
+        init(_ song: CatalogSong, authorizedURL: URL? = nil, requiresDownload: Bool = false) {
             self.song = song
             self.authorizedURL = authorizedURL
+            self.requiresDownload = requiresDownload
         }
     }
 
@@ -84,9 +86,11 @@ public struct AstralPlaybackQueue: Equatable, Sendable {
     /// The Android app restarts after three seconds or at the first playable entry.
     func previousIndex(elapsed: TimeInterval) -> Int? {
         guard let index else { return nil }
-        guard elapsed <= 3 else { return index }
+        let live = entries[index].song.isLiveRadio
+        guard elapsed <= 3 || live else { return index }
         if let previous = entries.indices.prefix(index).last(where: { entries[$0].song.playable }) { return previous }
-        return repeatMode == .all ? entries.lastIndex { $0.song.playable } : index
+        if repeatMode == .all, let last = entries.lastIndex(where: { $0.song.playable }), last != index { return last }
+        return live ? nil : index
     }
 
     func selecting(_ position: Int) throws -> Self {

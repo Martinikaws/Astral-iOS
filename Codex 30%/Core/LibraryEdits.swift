@@ -194,7 +194,7 @@ extension AstralCoreService {
     }
 
     private func validateSavedItem(_ uri: String) throws {
-        guard ["album", "artist", "playlist", "show"].contains(where: { CatalogRead.spotifyID(uri, kind: $0) }) else {
+        guard ["album", "artist", "playlist", "show", "episode"].contains(where: { CatalogRead.spotifyID(uri, kind: $0) }) else {
             throw CoreProviderFailure.invalidRequest
         }
     }

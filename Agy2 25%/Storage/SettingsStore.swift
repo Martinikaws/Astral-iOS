@@ -582,6 +582,18 @@ public enum PageStyle: String, CaseIterable, Codable, Equatable, Sendable {
     }
 }
 
+/// User-selectable visual performance tier override (mirrors Android `PerformanceOverride`).
+public enum VisualPerformanceOverride: String, CaseIterable, Codable, Equatable, Sendable {
+    case auto = "auto"
+    case full = "full"
+    case reduced = "reduced"
+
+    public static func of(_ raw: String?) -> VisualPerformanceOverride {
+        guard let raw else { return .auto }
+        return VisualPerformanceOverride(rawValue: raw.lowercased()) ?? .auto
+    }
+}
+
 public enum AstralThemeMode: String, CaseIterable, Codable, Equatable, Sendable {
     case starryNight = "STARRY_NIGHT"
     case glassify = "GLASSIFY"
@@ -1020,6 +1032,15 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
         get { store.bool(forKey: "system_font", in: .settingsPrefs, default: false) }
         set {
             store.setBool(newValue, forKey: "system_font", in: .settingsPrefs)
+            notifyChange()
+        }
+    }
+
+    /// Visual performance override (`auto` / `full` / `reduced`, mirrors Android `PerformanceSettings`).
+    public var visualPerformanceOverride: VisualPerformanceOverride {
+        get { VisualPerformanceOverride.of(store.string(forKey: "perf_override", in: .settingsPrefs)) }
+        set {
+            store.setString(newValue.rawValue, forKey: "perf_override", in: .settingsPrefs)
             notifyChange()
         }
     }

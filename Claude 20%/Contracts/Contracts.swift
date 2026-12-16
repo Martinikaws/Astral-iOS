@@ -1,8 +1,103 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Astral iOS port: shared contracts between the UI (Agy1), the core (Codex) and storage (Agy2).
-// Status: unbuilt. Written without Xcode; every name below was read from the sibling folders,
-// none invented. If a sibling renames something, the compiler in CI will flag it here first.
+// Status: unbuilt. The flat app target includes the sibling modules and these adapters.
 import Foundation
+
+// MARK: - App storage (flat app target only)
+
+extension AppStorageStore {
+    /// Round3Stores uses these names for its fallback account switch. Keep them
+    /// local to that store, with the session's AccountProvider at the app boundary.
+    enum MusicProvider: String {
+        case spotify, youtubeMusic, offline
+
+        init(_ provider: AccountProvider) {
+            switch provider {
+            case .spotify: self = .spotify
+            case .ytMusic: self = .youtubeMusic
+            case .none: self = .offline
+            }
+        }
+    }
+
+    func activateAccount(provider: AccountProvider, accountId: String?,
+                         outboxSender: LibraryOutboxSender? = nil) {
+        activateAccount(provider: MusicProvider(provider), accountId: accountId, outboxSender: outboxSender)
+    }
+
+    /// AstralApp calls this exact overload at launch. Bootstrap the one disk-backed
+    /// manager even before a provider page exists. attach(core:) swaps in that same
+    /// coordinator. The UI signs out its fallback again after Core has detached,
+    /// so the fallback and debug guest must never point at the production folders.
+    convenience init() {
+        _ = AstralCoreService.sharedStorageCoordinator
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fallback = (try? AstralStorageCoordinator.makeInMemory(rootDirectory: root))
+            ?? AstralStorageCoordinator(
+                directories: StorageDirectories(applicationSupportRoot: root.appendingPathComponent("support"),
+                                                cachesRoot: root.appendingPathComponent("caches")),
+                preferences: InMemoryPreferenceStore(), autoSyncOutbox: false)
+        self.init(coordinator: fallback)
+    }
+}
+
+/// Agy1's Files picker already copied these files into its own Application Support
+/// directory. Reopen only an indexed ID, never a path supplied in a queue URI.
+@MainActor
+enum LocalFilesHandoff {
+    private static var directory: URL? {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        return support?.appendingPathComponent("Astral/local-files", isDirectory: true)
+    }
+
+    // A provider playlist can have hundreds of local rows. Reuse the metadata
+    // between rows, but revalidate the selected file on every handoff.
+    private static var modified: Date?
+    private static var tracks: [String: ImportedAudioTrack] = [:]
+
+    private static func refresh(in directory: URL) {
+        let index = directory.appendingPathComponent("index.json")
+        guard let date = try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
+            modified = nil
+            tracks.removeAll()
+            return
+        }
+        guard modified != date else { return }
+        modified = date
+        tracks.removeAll()
+        for item in LocalFilesStore(baseDirectory: directory).items {
+            let ext = (item.fileName as NSString).pathExtension
+            guard MediaAddress.bareID("local:file:" + item.id) == item.id,
+                  LocalAudioFilesLogic.isSupportedAudioExtension(ext),
+                  item.fileName == item.id + "." + ext else { continue }
+            let seconds = min(max(0, item.durationSeconds), Int(Int32.max))
+            tracks[item.id] = ImportedAudioTrack(id: item.id, storedFilename: item.fileName,
+                originalFilename: item.fileName, title: item.title, artist: item.artist, album: item.album,
+                durationMs: Int64(seconds) * 1_000, fileSizeBytes: item.fileSizeBytes, fileExtension: ext,
+                importedAtMs: item.addedAtMs)
+        }
+    }
+
+    static func url(for uri: String) -> URL? {
+        guard uri.hasPrefix("local:file:"), let id = MediaAddress.bareID(uri), let directory else { return nil }
+        refresh(in: directory)
+        guard let item = tracks[id] else { return nil }
+        let file = directory.appendingPathComponent(item.storedFilename)
+        return MediaAddress.managedFile(file, in: directory, id: id)
+    }
+
+    static func match(spotifyLocalURI uri: String, uid: String?) -> CatalogSong? {
+        guard let directory else { return nil }
+        refresh(in: directory)
+        guard let match = LocalFileMatcher.findMatch(forSpotifyLocalURI: uri, in: Array(tracks.values)) else {
+            return nil
+        }
+        let key = "local:file:" + match.id
+        guard url(for: key) != nil else { return nil }
+        return CatalogSong(uri: key, title: match.title, artists: [match.artist], milliseconds: match.durationMs,
+                           playable: true, albumTitle: match.album, playlistItemID: uid)
+    }
+}
 
 // MARK: - Catalog
 

@@ -106,12 +106,17 @@ targets:
         excludes:
           - "**/Tests/**"
           - "**/Package.swift"
+      - path: ../Lossless
+        group: Lossless
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
+      - path: ../Automix
+        group: Automix
+        excludes:
+          - "**/Tests/**"
+          - "**/Package.swift"
       - path: Assets.xcassets
-      # Optional post-v1 Agy2 modules (currently excluded; uncomment when ready):
-      # - path: ../Lossless
-      #   group: Lossless
-      # - path: ../Automix
-      #   group: Automix
 
     # XcodeGen generates Build/Info.plist from these properties when `xcodegen generate` runs.
     # TODO (verify in current docs): Confirm generated Info.plist does not conflict with
@@ -184,6 +189,7 @@ targets:
     # built-in Clang module inside libSystem (there is NO `CommonCrypto.framework`), so it must
     # NOT be listed under `sdk:` dependencies here.
     dependencies:
+      - sdk: Accelerate.framework
       - sdk: AVFoundation.framework
       - sdk: Combine.framework
       - sdk: CoreMedia.framework
@@ -196,5 +202,3 @@ targets:
       - sdk: SwiftUI.framework
       - sdk: UIKit.framework
       - sdk: WebKit.framework
-      # If ../Automix is added to sources later, also add:
-      # - sdk: Accelerate.framework

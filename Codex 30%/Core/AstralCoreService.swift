@@ -29,6 +29,25 @@ public final class AstralCoreService: ObservableObject {
     @Published public private(set) var signInFailure: CoreProviderFailure?
     @Published public private(set) var playbackFailure: CoreProviderFailure?
     @Published public private(set) var queue = AstralPlaybackQueue()
+    @Published var radioBookmarks = RadioBookmarks()
+    @Published public private(set) var activePlaybackSource: CorePlaybackSource?
+    @Published public private(set) var episodeSpeed: Double = 1
+    @Published public private(set) var streamingQuality: CoreStreamingQuality = .auto
+    @Published public private(set) var qualityAccepted = false
+    private let network = PlaybackNetwork()
+    private var allowsProviderRecovery = false
+    private var requestedSource: CorePlaybackSource = .automatic
+    private var streamingNativeMedia = false
+    private var lastWebReading = Date.distantPast
+    private var finishedCurrentItem = false
+    #if !SWIFT_PACKAGE
+    private var settingsObservation: AnyCancellable?
+    private let sponsorService = SponsorBlockService()
+    @Published public private(set) var lastSponsorSkip: SponsorSkipEvent?
+    public var onSponsorSkip: ((SponsorSkipEvent) -> Void)?
+    private var sponsorController: SponsorBlockController?
+    private var sponsorPlayer: EpisodeSponsorPlayer?
+    #endif
     @Published public private(set) var accountIdentifier: String?
     @Published public private(set) var queueStorageFailed = false
     public var accountScope: String? {
@@ -67,7 +86,7 @@ public final class AstralCoreService: ObservableObject {
     private let audio = AVAudioSession.sharedInstance()
     private let tasks = ServiceTasks()
     private let notifications = CoreNotifications()
-    private var endedProviderSession = false
+    private(set) var endedProviderSession = false
     private(set) var revision = 0
     private var stateRequest = 0
     private var webActive = false
@@ -76,7 +95,7 @@ public final class AstralCoreService: ObservableObject {
     private var isInBackground = false
     private var webSync = WebPlaybackSync()
     private var webInterrupted: Bool { webSync.interrupted }
-    private var routeRevision = 0
+    private(set) var routeRevision = 0
     private var controlsBound = false
     private var elapsed: TimeInterval = 0
     private var currentDuration: TimeInterval = 0
@@ -89,6 +108,17 @@ public final class AstralCoreService: ObservableObject {
         self.queueStore = queueStore
         session = ProviderSession(site: provider, store: dataStore ?? .default())
         guest = provider == .spotify ? YouTubeMusicSession(dataStore: .nonPersistent(), anonymous: true) : nil
+        #if !SWIFT_PACKAGE
+        CoreMediaStorage.shared?.attach(self)
+        settingsObservation = storageCoordinator?.settings.objectWillChange.sink { [weak self] _ in
+            guard let self, !self.endedProviderSession, self.preferredQuality != self.streamingQuality else { return }
+            self.scheduleQualityRefresh()
+        }
+        if case .spotify(let account) = session {
+            account.matchImportedSong = { [weak self] uri, uid in self?.importedSong(spotifyLocalURI: uri, uid: uid) }
+        }
+        #endif
+        network.observe { [weak self] in self?.scheduleQualityRefresh() }
         session.page.phaseChanged = { [weak self] phase in self?.pageChanged(phase) }
         for page in [session.page, guest?.page].compactMap({ $0 }) {
             page.channel.mediaChanged = { [weak self, weak page] in
@@ -115,6 +145,12 @@ public final class AstralCoreService: ObservableObject {
             self.currentBuffering = state.phase == .buffering
             let nowPaused = state.phase == .paused || state.phase == .interrupted
             if self.paused != nowPaused { self.paused = nowPaused }
+            #if !SWIFT_PACKAGE
+            self.observeListen(playing: state.phase == .playing)
+            #endif
+            if !song.isLiveRadio && (nowPaused || abs(self.elapsed - self.lastSavedPosition) >= 15) {
+                self.checkpointQueue()
+            }
             self.updateCommandStates()
             if updateLockScreen {
                 self.publishMetadata(
@@ -136,8 +172,9 @@ public final class AstralCoreService: ObservableObject {
         }
         player.failed = { [weak self] error in
             guard let self, !self.webActive else { return }
+            if self.player.state.phase == .idle, self.recoverNativePlayback() { return }
             self.record(error ?? PlaybackFailure.loadingFailed, isPlayback: true)
-            if self.player.state.phase == .idle { self.endPlayback() }
+            if self.player.state.phase == .idle { self.suspendForRetry() }
         }
         observeWebAudioSessionAndLifecycle()
     }
@@ -168,7 +205,12 @@ public final class AstralCoreService: ObservableObject {
         CoreEventLog.info("signin", "[\(provider.rawValue)] endProviderSession")
         endedProviderSession = true
         stop()
+        #if !SWIFT_PACKAGE
+        settingsObservation = nil
+        bindMediaAccount(nil)
+        #endif
         accountIdentifier = nil
+        radioBookmarks = RadioBookmarks()
         session.page.close()
         guest?.page.close()
         signInFailure = nil
@@ -210,6 +252,9 @@ public final class AstralCoreService: ObservableObject {
                     self.bindQueueAccount(identifier)
                     self.signInFailure = signedIn ? nil : .signInRequired
                     self.signInState = signedIn ? .signedIn : .needsSignIn
+                    #if !SWIFT_PACKAGE
+                    self.storageCoordinator?.libraryOutbox.attachSender(self.libraryOutboxSender)
+                    #endif
                 } catch {
                     guard let self, !Task.isCancelled, generation == session.page.channel.generation else { return }
                     self.signInFailure = CoreProviderFailure.from(error)
@@ -224,15 +269,26 @@ public final class AstralCoreService: ObservableObject {
     func bindQueueAccount(_ raw: String?) {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let identifier = trimmed.isEmpty || trimmed.utf8.count > 512 ? nil : trimmed
-        guard accountIdentifier != identifier else { return }
+        guard accountIdentifier != identifier else {
+            #if !SWIFT_PACKAGE
+            bindMediaAccount(identifier)
+            #endif
+            return
+        }
         if accountIdentifier != nil {
+            checkpointQueue()
             session.page.accountChanged()
             guest?.page.accountChanged()
             endPlayback()
             queue = AstralPlaybackQueue()
+            requestedSource = .automatic
             pendingRestore = nil
         }
         accountIdentifier = identifier
+        #if !SWIFT_PACKAGE
+        bindMediaAccount(identifier)
+        #endif
+        radioBookmarks = RadioBookmarks.load(scope: accountScope)
         queueStorageFailed = false
         guard let owner = accountScope, !isChangingTrack, queue.entries.isEmpty else { return }
         do {
@@ -240,6 +296,7 @@ public final class AstralCoreService: ObservableObject {
             let restored = try saved.restore(owner: owner)
             for entry in restored.entries where entry.song.playable { try sourceSession(for: entry).validate(entry) }
             pendingRestore = saved.seconds > 0 ? saved.seconds : nil
+            requestedSource = saved.requestedSource ?? .automatic
             elapsed = saved.seconds
             lastSavedPosition = saved.seconds
             queue = restored
@@ -249,8 +306,10 @@ public final class AstralCoreService: ObservableObject {
     public func checkpointQueue() {
         guard let owner = accountScope else { return }
         let position = pendingRestore ?? (showingAd ? lastSavedPosition : elapsed)
+        if !finishedCurrentItem, !isOpening, !showingAd, reading != nil { saveEpisodeProgress(position) }
         do {
-            try queueStore.save(QueueCheckpoint(queue: queue, owner: owner, elapsed: position), owner: owner)
+            let saved = QueueCheckpoint(queue: queue, owner: owner, elapsed: position, requestedSource: requestedSource)
+            try queueStore.save(saved, owner: owner)
             lastSavedPosition = position
             queueStorageFailed = false
         } catch { queueStorageFailed = true }
@@ -417,22 +476,36 @@ public final class AstralCoreService: ObservableObject {
         try await playQueue(songs.map { .init($0) }, startingAt: index, contextURI: contextURI)
     }
 
-    func playQueue(_ entries: [AstralPlaybackQueue.Entry], startingAt index: Int = 0, contextURI: String? = nil) async throws {
+    func playQueue(_ entries: [AstralPlaybackQueue.Entry], startingAt index: Int = 0,
+                   contextURI: String? = nil, initialPosition: TimeInterval? = nil) async throws {
         try await changeTrack {
-            var target = try AstralPlaybackQueue(entries, startingAt: index)
+            let resolved = entries.map { resolveImportedEntry($0) }
+            var target = try AstralPlaybackQueue(resolved, startingAt: index)
             target.contextURI = contextURI
             target.repeatMode = queue.repeatMode
             target.autoplay = queue.autoplay
             if queue.shuffleMode != .off { target.setShuffle(.normal) }
-            for entry in entries where entry.song.playable { try sourceSession(for: entry).validate(entry) }
-            try await start(target)
+            for entry in resolved where entry.song.playable && !entry.requiresDownload {
+                try sourceSession(for: entry).validate(entry)
+            }
+            try await start(target, position: initialPosition)
         }
+    }
+
+    private func resolveImportedEntry(_ entry: AstralPlaybackQueue.Entry) -> AstralPlaybackQueue.Entry {
+        #if !SWIFT_PACKAGE
+        if !entry.requiresDownload, entry.authorizedURL == nil, entry.song.uri.hasPrefix("local:"),
+           let url = importedURL(for: entry.song.uri) {
+            return .init(entry.song, authorizedURL: url)
+        }
+        #endif
+        return entry
     }
 
     public func enqueue(_ song: CatalogSong, authorizedURL: URL? = nil, playNext: Bool = false) throws {
         guard !endedProviderSession else { throw CancellationError() }
         guard !isChangingTrack else { throw PlaybackFailure.busy }
-        let entry = AstralPlaybackQueue.Entry(song, authorizedURL: authorizedURL)
+        let entry = resolveImportedEntry(.init(song, authorizedURL: authorizedURL))
         guard song.playable else { throw PlaybackFailure.unavailable }
         try sourceSession(for: entry).validate(entry)
         queue.enqueue(entry, playNext: playNext)
@@ -456,7 +529,7 @@ public final class AstralCoreService: ObservableObject {
 
     public var queueModeCapabilities: QueueModeCapabilities {
         let usable = !endedProviderSession && !queue.entries.isEmpty
-        let smart = usable && provider == .spotify && queue.current?.song.source == .spotify &&
+        let smart = usable && provider == .spotify && queue.current?.song.uri.hasPrefix("spotify:track:") == true &&
             queue.current?.authorizedURL == nil && (queue.contextURI == "spotify:collection:tracks" ||
             CatalogRead.spotifyID(queue.contextURI ?? "", kind: "playlist"))
         return QueueModeCapabilities(canShuffle: usable, canSmartShuffle: smart, canRepeat: usable)
@@ -492,7 +565,14 @@ public final class AstralCoreService: ObservableObject {
     }
 
     public func setAutoplay(_ enabled: Bool) throws {
-        try checkModeChange()
+        // The UI applies this preference on sign-in, before the first queue exists.
+        if queue.entries.isEmpty {
+            try Task.checkCancellation()
+            guard !endedProviderSession else { throw CancellationError() }
+            guard !isChangingTrack else { throw PlaybackFailure.busy }
+        } else {
+            try checkModeChange()
+        }
         guard !enabled || provider == .spotify else { throw PlaybackFailure.unavailable }
         queue.autoplay = enabled
         checkpointQueue()
@@ -532,7 +612,8 @@ public final class AstralCoreService: ObservableObject {
     }
 
     private var canContinueRadio: Bool {
-        queue.autoplay && queue.current?.song.source == .spotify && queue.current?.authorizedURL == nil
+        queue.autoplay && queue.current?.song.uri.hasPrefix("spotify:track:") == true &&
+            queue.current?.authorizedURL == nil && queue.current?.requiresDownload == false
     }
 
     private func continueRadio() async throws {
@@ -566,6 +647,69 @@ public final class AstralCoreService: ObservableObject {
 
     public func pause() async throws { try await transport(.pause) }
 
+    public func setEpisodeSpeed(_ speed: Double) async throws {
+        guard EpisodePlayback.validSpeed(speed), queue.current?.song.isPodcastEpisode == true,
+              reading != nil, !isOpening, !showingAd, !currentBuffering else { throw PlaybackFailure.unavailable }
+        guard !isChangingTrack, !webTransportInProgress else { throw PlaybackFailure.busy }
+        let token = revision
+        if webActive {
+            guard case .spotify(let account) = playbackSession else { throw PlaybackFailure.wrongProvider }
+            webTransportInProgress = true
+            stateRequest += 1
+            defer {
+                if token == revision {
+                    webTransportInProgress = false
+                    webSync.requestRefresh()
+                    if pendingWebEnd {
+                        pendingWebEnd = false
+                        trackEnded()
+                    }
+                }
+            }
+            try await account.setEpisodeSpeed(speed)
+            guard token == revision else { throw CancellationError() }
+        } else {
+            try player.setEpisodeSpeed(speed)
+        }
+        episodeSpeed = speed
+        publishCurrentReadingMetadata(force: true)
+    }
+
+    private var preferredQuality: CoreStreamingQuality {
+        #if !SWIFT_PACKAGE
+        guard let settings = storageCoordinator?.settings else { return .auto }
+        return CoreStreamingQuality.resolve(setting: settings.streamingQuality(cellular: network.cellular).rawValue,
+                                            dataSaver: settings.dataSaverEnabled)
+        #else
+        return .auto
+        #endif
+    }
+
+    private func scheduleQualityRefresh() {
+        tasks.quality?.cancel()
+        tasks.quality = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshStreamingQuality()
+        }
+    }
+
+    /// Quality is best effort. A missing provider setting must never fail a start or a seek.
+    public func refreshStreamingQuality() async {
+        guard !Task.isCancelled, !endedProviderSession else { return }
+        let quality = preferredQuality
+        streamingQuality = quality
+        if !webActive {
+            player.setQuality(quality)
+            qualityAccepted = streamingNativeMedia
+            return
+        }
+        guard case .spotify(let account) = playbackSession else { qualityAccepted = false; return }
+        let token = revision
+        let accepted = (try? await account.setQuality(quality)) == true
+        guard token == revision, !Task.isCancelled, quality == streamingQuality else { return }
+        qualityAccepted = accepted
+    }
+
     public func togglePlayPause() async throws {
         if paused || reading == nil { try await resume() } else { try await pause() }
     }
@@ -573,15 +717,16 @@ public final class AstralCoreService: ObservableObject {
     public func resume() async throws {
         if reading == nil {
             guard let index = queue.resumeIndex else { throw PlaybackFailure.ended }
-            try await select(at: index)
+            try await changeTrack { try await start(queue.selecting(index), source: requestedSource) }
         } else {
             try await transport(.play)
         }
     }
 
     public func seek(to seconds: TimeInterval) async throws {
+        guard queue.current?.song.isLiveRadio != true else { throw PlaybackFailure.unavailable }
         guard seconds.isFinite, seconds >= 0, seconds <= Double(Int32.max) else { throw PlaybackFailure.unavailable }
-        if reading == nil, let current = queue.current, current.authorizedURL == nil {
+        if reading == nil, let current = queue.current {
             guard !isChangingTrack else { throw PlaybackFailure.busy }
             let duration = Double(current.song.milliseconds) / 1000
             guard duration > 0, seconds < duration else { throw PlaybackFailure.unavailable }
@@ -594,12 +739,14 @@ public final class AstralCoreService: ObservableObject {
     }
 
     public func stop() {
+        saveOutgoingEpisode()
         session.page.invalidateRequests()
         guest?.page.invalidateRequests()
         playbackFailure = nil
         lastPlaybackError = nil
         endPlayback()
         queue = AstralPlaybackQueue()
+        requestedSource = .automatic
         pendingRestore = nil
         checkpointQueue()
     }
@@ -625,15 +772,96 @@ public final class AstralCoreService: ObservableObject {
         }
     }
 
-    private func start(_ target: AstralPlaybackQueue) async throws {
+    private func choices(for entry: AstralPlaybackQueue.Entry) -> PlaybackChoices {
+        let providerEntry = AstralPlaybackQueue.Entry(entry.song)
+        let canUseProvider = (try? sourceSession(for: providerEntry).validate(providerEntry)) != nil
+        #if !SWIFT_PACKAGE
+        let downloaded = indexedTrack(for: entry.song) != nil
+        #else
+        let downloaded = false
+        #endif
+        return PlaybackChoices(authorized: entry.authorizedURL != nil, download: downloaded, provider: canUseProvider)
+    }
+
+    public var availablePlaybackSources: [CorePlaybackSource] {
+        guard let entry = queue.current else { return [] }
+        let supported = choices(for: entry)
+        let sources: [CorePlaybackSource] = [.automatic, .provider, .download, .authorized]
+        return sources.filter { (try? supported.select($0, requiresDownload: entry.requiresDownload)) != nil }
+    }
+
+    /// An explicit selection keeps the same queue occurrence and position. Never silently
+    /// replace a user-selected download or file with a network stream.
+    public func selectPlaybackSource(_ source: CorePlaybackSource) async throws {
+        try await changeTrack {
+            guard let entry = queue.current, !webInterrupted, !webSync.pauseRequired else {
+                throw PlaybackFailure.unavailable
+            }
+            let supported = choices(for: entry)
+            let selected = try supported.select(source, requiresDownload: entry.requiresDownload)
+            if selected == activePlaybackSource {
+                requestedSource = source
+                allowsProviderRecovery = supported.canRecoverToProvider(requested: source, selected: selected,
+                                                                        requiresDownload: entry.requiresDownload)
+                checkpointQueue()
+                return
+            }
+            if paused || reading == nil {
+                // Changing the route while paused must not start audio. Re-resolve on Play.
+                let position = pendingRestore ?? elapsed
+                endPlayback()
+                pendingRestore = position > 0 ? position : nil
+                requestedSource = source
+                checkpointQueue()
+                return
+            }
+            try await start(queue, source: source, position: pendingRestore ?? elapsed)
+        }
+    }
+
+    private func start(_ target: AstralPlaybackQueue, source: CorePlaybackSource = .automatic,
+                       position: TimeInterval? = nil) async throws {
         guard let entry = target.current else { throw PlaybackFailure.invalidIndex }
-        if let url = entry.authorizedURL {
-            try startNative(target, song: entry.song, url: url)
+        let supported = choices(for: entry)
+        let selected = try supported.select(source, requiresDownload: entry.requiresDownload)
+        let mayRecover = supported.canRecoverToProvider(requested: source, selected: selected,
+                                                       requiresDownload: entry.requiresDownload)
+        var media: NativeMedia?
+        if selected == .authorized, let url = entry.authorizedURL {
+            media = try NativeMedia(url: url)
+        } else if selected == .download {
+            #if !SWIFT_PACKAGE
+            do {
+                guard let track = indexedTrack(for: entry.song), let storage = boundMediaStorage else {
+                    throw PlaybackFailure.unavailable
+                }
+                media = try storage.media(for: track)
+            } catch {
+                guard mayRecover else { throw PlaybackFailure.unavailable }
+            }
+            #else
+            throw PlaybackFailure.unavailable
+            #endif
+        }
+        if let media {
+            if webActive {
+                let before = revision
+                let route = routeRevision
+                let page = playbackSession.page
+                page.pauseMedia()
+                try await page.waitForMediaPause()
+                try Task.checkCancellation()
+                guard before == revision, route == routeRevision else { throw CancellationError() }
+            }
+            requestedSource = source
+            try startNative(target, song: entry.song, media: media, source: selected,
+                            position: position, mayRecover: mayRecover)
             return
         }
 
-        let session = sourceSession(for: entry)
-        try session.validate(entry)
+        let providerEntry = AstralPlaybackQueue.Entry(entry.song)
+        let session = sourceSession(for: providerEntry)
+        try session.validate(providerEntry)
         let previousPage = webActive ? playbackSession.page : nil
         let before = revision
         let route = routeRevision
@@ -647,10 +875,11 @@ public final class AstralCoreService: ObservableObject {
         try session.page.checkRequestScope(scope)
         guard before == revision, route == routeRevision else { throw CancellationError() }
         guard !showingAd else { throw PlaybackFailure.unavailable }
-        begin(target)
+        requestedSource = source
+        begin(target, source: .provider, position: position)
         CoreEventLog.info(
             "playback",
-            CoreEventLog.playbackStart(provider: session.page.site.rawValue, queue: target)
+            CoreEventLog.playbackStart(provider: session.page.site.rawValue, queue: target, source: .provider)
         )
         let token = revision
         player.stop()
@@ -677,37 +906,97 @@ public final class AstralCoreService: ObservableObject {
             webSync.requestRefresh()
             updateQueueControls()
             monitorWebPlayback(token: token)
+            scheduleQualityRefresh()
         } catch {
             guard token == revision else { throw CancellationError() }
             let failure = CoreProviderFailure.from(error)
             let uncertain = failure == nil || failure == .timedOut || failure == .providerRejected ||
                 failure == .playback(.loadingFailed)
+            let resumeAt = pendingRestore
             endPlayback(discardPendingPlay: uncertain)
+            pendingRestore = resumeAt
             if session.page === guest?.page, failure == .signInRequired { throw PlaybackFailure.playerUnavailable }
             throw error
         }
     }
 
-    private func startNative(_ target: AstralPlaybackQueue, song: CatalogSong, url: URL) throws {
-        begin(target)
+    private func startNative(_ target: AstralPlaybackQueue, song: CatalogSong, media: NativeMedia,
+                             source: CorePlaybackSource, position: TimeInterval?, mayRecover: Bool) throws {
+        begin(target, source: source, position: position)
+        allowsProviderRecovery = mayRecover
         CoreEventLog.info(
             "playback",
-            CoreEventLog.playbackStart(provider: provider.rawValue, queue: target)
+            CoreEventLog.playbackStart(provider: provider.rawValue, queue: target, source: source)
         )
+        let resumeAt = pendingRestore ?? 0
         do {
-            try player.play(song, authorizedURL: url)
+            pendingRestore = nil
+            streamingQuality = preferredQuality
+            streamingNativeMedia = media.streaming
+            try player.play(song, media: media, position: resumeAt, quality: streamingQuality)
+            qualityAccepted = media.streaming
             updateQueueControls()
         } catch {
             endPlayback()
+            pendingRestore = resumeAt > 0 ? resumeAt : nil
             throw error
         }
     }
 
-    private func begin(_ target: AstralPlaybackQueue) {
+    private func recoverNativePlayback() -> Bool {
+        guard allowsProviderRecovery, !paused, !isChangingTrack, !endedProviderSession,
+              activePlaybackSource == .download, let entry = queue.current, !entry.requiresDownload else { return false }
+        let position = elapsed
+        let route = routeRevision
+        endPlayback()
+        pendingRestore = position > 0 ? position : nil
+        let token = revision
+        Task { @MainActor [weak self] in
+            guard let self, self.revision == token, self.routeRevision == route,
+                  self.queue.current == entry, !self.isChangingTrack else { return }
+            do {
+                try await self.changeTrack {
+                    try await self.start(self.queue, source: .provider, position: self.pendingRestore)
+                }
+            } catch {
+                // changeTrack already publishes the failure. No second fallback or repeated play.
+            }
+        }
+        return true
+    }
+
+    private func clearPlaybackHooks() {
+        tasks.quality?.cancel()
+        tasks.quality = nil
+        streamingNativeMedia = false
+        qualityAccepted = false
+        allowsProviderRecovery = false
+        episodeSpeed = 1
+        lastWebReading = .distantPast
+        #if !SWIFT_PACKAGE
+        boundMediaStorage?.coordinator.listenBridge.stop()
+        tasks.sponsor?.cancel()
+        tasks.sponsor = nil
+        sponsorPlayer = nil
+        sponsorController = nil
+        lastSponsorSkip = nil
+        #endif
+    }
+
+    private func saveOutgoingEpisode() {
+        guard reading != nil, !finishedCurrentItem, !isOpening, !showingAd else { return }
+        saveEpisodeProgress(pendingRestore ?? elapsed)
+    }
+
+    private func begin(_ target: AstralPlaybackQueue, source: CorePlaybackSource, position: TimeInterval?) {
+        saveOutgoingEpisode()
+        finishedCurrentItem = false
         let before = queue.index.flatMap { queue.occurrenceID(at: $0) }
         let after = target.index.flatMap { target.occurrenceID(at: $0) }
         if before != after { pendingRestore = nil }
+        if let position { pendingRestore = position }
         revision += 1
+        clearPlaybackHooks()
         tasks.monitor?.cancel()
         tasks.monitor = nil
         tasks.foregroundSync?.cancel()
@@ -716,14 +1005,14 @@ public final class AstralCoreService: ObservableObject {
             // Skipping page.stopMedia() when staying on the Spotify web player avoids
             // async WKWebView.pauseAllMediaPlayback racing with the next track's start.
             let session = playbackSession
-            let stayingOnSpotifyWeb = session.page.site == .spotify && target.current?.authorizedURL == nil &&
+            let stayingOnSpotifyWeb = session.page.site == .spotify && source == .provider &&
                 target.current?.song.source == .spotify
             if stayingOnSpotifyWeb {
                 session.clearSelection()
             } else {
                 session.stop()
             }
-            if target.current?.authorizedURL != nil {
+            if source != .provider {
                 try? audio.setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
@@ -734,12 +1023,18 @@ public final class AstralCoreService: ObservableObject {
         controlsBound = false
         controls.clear()
         queue = target
+        activePlaybackSource = source
         reading = target.current.map { .opening($0.song) }
         elapsed = 0
         currentDuration = target.current.map { Double($0.song.milliseconds) / 1000 } ?? 0
         currentBuffering = true
         paused = false
         showingAd = false
+        #if !SWIFT_PACKAGE
+        if let song = target.current?.song {
+            if song.isPodcastEpisode { startSponsorLoop(uri: song.uri) }
+        }
+        #endif
         checkpointQueue()
     }
 
@@ -748,6 +1043,8 @@ public final class AstralCoreService: ObservableObject {
             CoreEventLog.info("playback", "[\(provider.rawValue)] playback ended discardPendingPlay=\(discardPendingPlay)")
         }
         revision += 1
+        clearPlaybackHooks()
+        activePlaybackSource = nil
         let hadPendingPlay = tasks.webStart != nil
         tasks.webStart?.cancel()
         tasks.monitor?.cancel()
@@ -774,19 +1071,28 @@ public final class AstralCoreService: ObservableObject {
     }
 
     private func trackEnded() {
-        guard !isChangingTrack else { return }
+        guard !isChangingTrack, !finishedCurrentItem else { return }
+        finishedCurrentItem = true
+        saveEpisodeProgress(0)
+        #if !SWIFT_PACKAGE
+        boundMediaStorage?.coordinator.listenBridge.trackEnded()
+        #endif
         if webActive && webSync.pauseRequired {
             endPlayback()
             return
         }
         CoreEventLog.info("playback", "[\(provider.rawValue)] track ended hasNext=\(queue.nextIndex != nil)")
-        guard let next = queue.automaticIndex else {
+        guard queue.automaticIndex != nil else {
             if canContinueRadio {
                 let token = revision
                 Task { @MainActor [weak self] in
                     guard let self, token == self.revision, !self.isChangingTrack else { return }
                     if self.webSync.pauseRequired { self.endPlayback(); return }
-                    if self.queue.automaticIndex != nil { self.trackEnded(); return }
+                    if let index = self.queue.automaticIndex {
+                        do { try await self.select(at: index) }
+                        catch { if token == self.revision { self.endPlayback() } }
+                        return
+                    }
                     do { try await self.continueRadio() }
                     catch {
                         if token == self.revision { self.endPlayback() }
@@ -798,26 +1104,18 @@ public final class AstralCoreService: ObservableObject {
             checkpointQueue()
             return
         }
-        // Keep the audio session active between consecutive native tracks.
-        let entry = queue.entries[next]
-        if let url = entry.authorizedURL {
-            do {
-                try startNative(queue.selecting(next), song: entry.song, url: url)
-            } catch { record(error, isPlayback: true) }
-        } else {
-            let token = revision
-            Task { @MainActor [weak self] in
-                guard let self, token == self.revision, !self.isChangingTrack else { return }
-                if self.webActive && self.webSync.pauseRequired { self.endPlayback(); return }
-                // A queue edit or a second end event may have arrived in the meantime.
-                guard let index = self.queue.automaticIndex else {
-                    self.endPlayback()
-                    return
-                }
-                do { try await self.select(at: index) }
-                catch {
-                    if token == self.revision { self.endPlayback() }
-                }
+        let token = revision
+        let route = routeRevision
+        Task { @MainActor [weak self] in
+            guard let self, token == self.revision, !self.isChangingTrack else { return }
+            guard route == self.routeRevision, !self.webSync.pauseRequired,
+                  let index = self.queue.automaticIndex else {
+                self.endPlayback()
+                return
+            }
+            do { try await self.select(at: index) }
+            catch {
+                if token == self.revision { self.endPlayback() }
             }
         }
     }
@@ -876,14 +1174,19 @@ public final class AstralCoreService: ObservableObject {
                 }
                 publishMetadata(duration: currentDuration, playing: !paused && !currentBuffering,
                                 interrupted: webInterrupted, force: true)
+                #if !SWIFT_PACKAGE
+                observeListen(playing: !paused && !currentBuffering && !webInterrupted)
+                #endif
                 if paused { checkpointQueue() }
             } else {
                 switch action {
                 case .play: try player.resume()
                 case .pause: player.pause()
                 case .seek(let seconds):
-                    guard player.seek(to: seconds) else { throw PlaybackFailure.unavailable }
-                    elapsed = seconds
+                    try await player.seekAndWait(to: seconds)
+                    guard token == revision, !Task.isCancelled else { throw CancellationError() }
+                    elapsed = player.state.elapsed
+                    checkpointQueue()
                     updateCommandStates()
                 default: throw PlaybackFailure.unavailable
                 }
@@ -941,7 +1244,7 @@ public final class AstralCoreService: ObservableObject {
             effectiveDuration = 0
         }
         let ready = !isOpening && !isChangingTrack && !webTransportInProgress
-        let canSeek = ready && !currentBuffering && effectiveDuration > 0
+        let canSeek = ready && !currentBuffering && effectiveDuration > 0 && queue.current?.song.isLiveRadio != true
         return NowPlayingControls.CommandAvailability(
             canPlay: ready && paused,
             canPause: ready && !paused,
@@ -991,7 +1294,7 @@ public final class AstralCoreService: ObservableObject {
         guard let song = queue.current?.song, let index = queue.index else { return }
         controls.publish(song, position: elapsed, duration: duration, playing: playing,
                          index: index, count: queue.entries.count,
-                         interrupted: interrupted, force: force)
+                         interrupted: interrupted, force: force, rate: episodeSpeed)
     }
 
     private func pauseWebAudioForSystem() async {
@@ -1021,6 +1324,20 @@ public final class AstralCoreService: ObservableObject {
     }
 
     private func observeWebAudioSessionAndLifecycle() {
+        let resetToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.endedProviderSession else { return }
+                self.routeRevision &+= 1
+                if self.reading != nil {
+                    self.suspendForRetry()
+                }
+                self.player.resetMediaServices()
+            }
+        }
+        notifications.add(resetToken)
+
         let routeToken = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: audio, queue: nil
         ) { [weak self] notification in
@@ -1045,13 +1362,18 @@ public final class AstralCoreService: ObservableObject {
             let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let mayResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
             Task { @MainActor [weak self] in
-                guard let self, self.webActive else { return }
+                guard let self else { return }
+                if type == .began { self.routeRevision &+= 1 }
+                guard self.webActive else { return }
                 switch type {
                 case .began:
                     CoreEventLog.info("playback", "[\(self.provider.rawValue)] web audio interruption began")
                     self.stateRequest += 1
                     self.webSync.beginInterruption()
                     self.paused = true
+                    #if !SWIFT_PACKAGE
+                    self.observeListen(playing: false)
+                    #endif
                     self.updateCommandStates()
                     if !self.showingAd {
                         self.publishCurrentReadingMetadata(force: true)
@@ -1118,7 +1440,7 @@ public final class AstralCoreService: ObservableObject {
                 do {
                     guard let self, self.revision == token else { return }
                     if !self.webTransportInProgress, !self.isChangingTrack,
-                       self.webSync.takeRead(inBackground: background) {
+                       (self.webSync.takeRead(inBackground: background) || self.queue.current?.song.isPodcastEpisode == true) {
                         // WebKit can suspend in the background. Only foreground
                         // reads count toward loss of the selected player.
                         let matched = try await self.readWebState(token: token)
@@ -1144,7 +1466,7 @@ public final class AstralCoreService: ObservableObject {
                             transientErrors += 1
                         } else {
                             self.record(error, isPlayback: true)
-                            self.endPlayback()
+                            if self.revision == token { self.suspendForRetry() }
                             return
                         }
                     }
@@ -1152,6 +1474,15 @@ public final class AstralCoreService: ObservableObject {
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
         }
+    }
+
+    /// Keep a cue for the next explicit Play, including when a web command's outcome
+    /// is uncertain. An ad timestamp must never become the content position.
+    private func suspendForRetry() {
+        let position = pendingRestore ?? (showingAd ? lastSavedPosition : elapsed)
+        checkpointQueue()
+        endPlayback()
+        pendingRestore = queue.current?.song.isLiveRadio == false && position > 0 ? position : nil
     }
 
     @discardableResult
@@ -1174,6 +1505,9 @@ public final class AstralCoreService: ObservableObject {
                 guard revision == token, request == stateRequest else { return true }
                 guard let state = value, state.ad || state.uri == song.uri else { return false }
                 nextReading = .spotify(state)
+                if song.isPodcastEpisode, !state.ad, EpisodePlayback.validSpeed(state.speed), episodeSpeed != state.speed {
+                    episodeSpeed = state.speed
+                }
                 position = state.position
                 providerPaused = state.paused
                 ad = state.ad
@@ -1204,6 +1538,10 @@ public final class AstralCoreService: ObservableObject {
         let nowPaused = webInterrupted || providerPaused
         if paused != nowPaused { paused = nowPaused }
         reading = nextReading
+        lastWebReading = Date()
+        #if !SWIFT_PACKAGE
+        observeListen(playing: !ad && !nowPaused && !buffering)
+        #endif
         if wasAd != showingAd { updateQueueControls() }
         if let target = pendingRestore, !ad, !buffering, !webSync.pauseRequired, !webInterrupted {
             pendingRestore = nil
@@ -1233,6 +1571,92 @@ public final class AstralCoreService: ObservableObject {
         }
         return true
     }
+
+    #if !SWIFT_PACKAGE
+    private func observeListen(playing: Bool) {
+        guard let bridge = boundMediaStorage?.coordinator.listenBridge, let song = queue.current?.song,
+              let index = queue.index, let source = activePlaybackSource else { return }
+        let origin: ListenSource
+        switch source {
+        case .download: origin = .download
+        case .provider: origin = song.source == .youtubeMusic ? .youtubeMusic : .spotify
+        default: origin = .local
+        }
+        bridge.observe(PlaybackListenEvent(trackKey: song.uri, occurrenceId: queue.occurrenceID(at: index)?.uuidString,
+            title: song.title, artist: song.artists.joined(separator: ", "), album: song.albumTitle,
+            source: origin, artists: song.artists, isPlaying: playing, isAd: showingAd,
+            isPodcastEpisode: song.isPodcastEpisode, positionMs: EpisodePlayback.milliseconds(elapsed),
+            durationMs: EpisodePlayback.milliseconds(currentDuration)))
+    }
+
+    private var sponsorCategories: Set<String> {
+        guard network.online, activePlaybackSource != .download, let settings = boundMediaStorage?.coordinator.settings,
+              !settings.dataSaverEnabled else { return [] }
+        return settings.sponsorBlock.activeCategories
+    }
+
+    private var canSkipSponsor: Bool {
+        guard !finishedCurrentItem, !isChangingTrack, !webTransportInProgress, !isOpening, !showingAd, !currentBuffering,
+              !paused, !webInterrupted, !webSync.pauseRequired, pendingRestore == nil,
+              !sponsorCategories.isEmpty else { return false }
+        if webActive { return Date().timeIntervalSince(lastWebReading) < 2.5 }
+        return player.state.phase == .playing
+    }
+
+    private func startSponsorLoop(uri: String) {
+        let token = revision
+        let adapter = EpisodeSponsorPlayer()
+        adapter.uri = { [weak self] in
+            guard let self, self.revision == token, self.queue.current?.song.uri == uri else { return "" }
+            return uri
+        }
+        adapter.position = { [weak self] in EpisodePlayback.milliseconds(self?.elapsed ?? 0) }
+        adapter.duration = { [weak self] in EpisodePlayback.milliseconds(self?.currentDuration ?? 0) }
+        adapter.playing = { [weak self] in self?.canSkipSponsor == true }
+        adapter.mute = { [weak self] muted in
+            guard let self, self.revision == token, !self.webActive else { return }
+            self.player.setSponsorMuted(muted)
+        }
+        let controller = SponsorBlockController(service: sponsorService, player: adapter) { [weak self] in
+            SponsorBlockConfig(categories: self?.sponsorCategories ?? [], mode: .skip)
+        }
+        sponsorPlayer = adapter
+        sponsorController = controller
+        tasks.sponsor = Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.revision == token {
+                let delay = await controller.tick()
+                guard !Task.isCancelled, self?.revision == token else { return }
+                if let target = adapter.takeSeek(), let event = controller.lastSkip, target == event.toMs,
+                   let self, self.canSkipSponsor, self.sponsorCategories.contains(event.segment.category) {
+                    do {
+                        try await self.seek(to: Double(target) / 1_000)
+                        guard self.revision == token, !Task.isCancelled else { return }
+                        self.lastSponsorSkip = event
+                        self.onSponsorSkip?(event)
+                    } catch {
+                        // Never advertise Undo for an unconfirmed skip or stop the transport on lookup failure.
+                        controller.lastSkip = nil
+                    }
+                }
+                do { try await Task.sleep(nanoseconds: UInt64(max(1, delay)) * 1_000_000) }
+                catch { return }
+            }
+        }
+    }
+
+    public func undoSponsorSkip(_ event: SponsorSkipEvent) {
+        guard event == lastSponsorSkip, let controller = sponsorController, event == controller.lastSkip,
+              !isChangingTrack, !showingAd, !webTransportInProgress else { return }
+        let token = revision
+        controller.undo(event)
+        guard let target = sponsorPlayer?.takeSeek() else { return }
+        lastSponsorSkip = nil
+        Task { @MainActor [weak self] in
+            guard let self, self.revision == token else { return }
+            try? await self.seek(to: Double(target) / 1_000)
+        }
+    }
+    #endif
 
     private func record(_ error: Error, isPlayback: Bool = false) {
         guard !Task.isCancelled, let failure = CoreProviderFailure.from(error) else { return }
@@ -1322,12 +1746,16 @@ struct WebPlaybackSync {
 // Keep cancellable task handles in a non-isolated owner so deallocation cancels
 // active tasks cleanly under both Swift 5.10 strict concurrency and Swift 6.
 private final class ServiceTasks {
+    var sponsor: Task<Void, Never>?
+    var quality: Task<Void, Never>?
     var signInCheck: Task<Void, Never>?
     var monitor: Task<Void, Never>?
     var webStart: Task<Void, Error>?
     var foregroundSync: Task<Void, Never>?
 
     deinit {
+        sponsor?.cancel()
+        quality?.cancel()
         webStart?.cancel()
         monitor?.cancel()
         foregroundSync?.cancel()
@@ -1375,8 +1803,10 @@ enum CoreEventLog {
         #endif
     }
 
-    static func playbackStart(provider: String, queue: AstralPlaybackQueue) -> String {
-        let mode = queue.current?.authorizedURL == nil ? "web" : "native"
+    static func playbackStart(provider: String, queue: AstralPlaybackQueue, source: CorePlaybackSource? = nil) -> String {
+        let native = source.map { $0 == .download || $0 == .authorized }
+            ?? (queue.current?.authorizedURL != nil || queue.current?.requiresDownload == true)
+        let mode = native ? "native" : "web"
         return "[\(provider)] playback start mode=\(mode) index=\(queue.index ?? -1) count=\(queue.entries.count)"
     }
 
@@ -1432,6 +1862,27 @@ enum CoreEventLog {
 // Claude's Contracts.swift is compiled into the app. The standalone SwiftPM
 // harness contains just the core, so only this projection is app-specific.
 #if !SWIFT_PACKAGE
+/// SponsorBlockPlayer has synchronous, nonisolated requirements. Only the main-actor
+/// controller above owns this adapter. Stage seeks so their success gates the UI event.
+private final class EpisodeSponsorPlayer: SponsorBlockPlayer {
+    var uri: () -> String = { "" }
+    var position: () -> Int64 = { 0 }
+    var duration: () -> Int64 = { 0 }
+    var playing: () -> Bool = { false }
+    var mute: (Bool) -> Void = { _ in }
+    private var pendingSeek: Int64?
+    var currentURI: String { uri() }
+    var positionMs: Int64 { position() }
+    var durationMs: Int64 { duration() }
+    var isPlayingContent: Bool { playing() }
+    func seek(toMs target: Int64) { pendingSeek = target }
+    func takeSeek() -> Int64? {
+        defer { pendingSeek = nil }
+        return pendingSeek
+    }
+    func setSponsorMuted(_ muted: Bool) { mute(muted) }
+}
+
 extension AstralCoreService: CatalogService {
     var playback: PlaybackSnapshot? {
         switch reading {

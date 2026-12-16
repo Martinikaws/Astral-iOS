@@ -28,6 +28,7 @@ final class NowPlayingControls {
         let position: TimeInterval
         let duration: TimeInterval
         let playing: Bool
+        let rate: Double
         let interrupted: Bool
         let index: Int
         let count: Int
@@ -89,7 +90,7 @@ final class NowPlayingControls {
 
     func publish(_ song: CatalogSong, position: TimeInterval, duration: TimeInterval,
                  playing: Bool, index: Int, count: Int,
-                 interrupted: Bool = false, force: Bool = false) {
+                 interrupted: Bool = false, force: Bool = false, rate: Double = 1) {
         let safePosition = position.isFinite ? max(0, position) : 0
         let fallbackDuration = song.milliseconds > 0 ? Double(song.milliseconds) / 1000 : 0
         let safeDuration = (duration.isFinite && duration > 0) ? duration : fallbackDuration
@@ -99,6 +100,7 @@ final class NowPlayingControls {
             position: safePosition,
             duration: safeDuration,
             playing: playing && !interrupted,
+            rate: rate,
             interrupted: interrupted,
             index: index,
             count: count
@@ -110,10 +112,11 @@ final class NowPlayingControls {
            previous.metadata.artist == metadata.artist,
            previous.metadata.duration == metadata.duration,
            previous.metadata.playing == metadata.playing,
+           previous.metadata.rate == metadata.rate,
            previous.metadata.interrupted == metadata.interrupted,
            previous.metadata.index == metadata.index,
            previous.metadata.count == metadata.count {
-            let expected = previous.metadata.position + (metadata.playing ? max(0, now.timeIntervalSince(previous.at)) : 0)
+            let expected = previous.metadata.position + (metadata.playing ? rate * max(0, now.timeIntervalSince(previous.at)) : 0)
             if abs(expected - metadata.position) < 2.0 {
                 return
             }
@@ -125,12 +128,15 @@ final class NowPlayingControls {
             MPMediaItemPropertyArtist: metadata.artist,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyPlaybackRate: metadata.playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: metadata.playing ? rate : 0.0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: metadata.position,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: metadata.index,
             MPNowPlayingInfoPropertyPlaybackQueueCount: metadata.count
         ]
-        if metadata.duration > 0 {
+        if song.isLiveRadio {
+            info[MPNowPlayingInfoPropertyIsLiveStream] = true
+            info.removeValue(forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime)
+        } else if metadata.duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = metadata.duration
         }
         center.nowPlayingInfo = info

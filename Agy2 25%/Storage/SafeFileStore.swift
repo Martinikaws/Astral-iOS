@@ -224,6 +224,10 @@ public struct StorageDirectories: Equatable, Sendable {
     public var listenHistoryOwnerFile: URL { applicationSupportRoot.appendingPathComponent("listen_history.owner") }
     /// Parked per-account listen history files (`listen-history/`).
     public var listenHistoryParkedRoot: URL { applicationSupportRoot.appendingPathComponent("listen-history", isDirectory: true) }
+    /// User-imported local lyrics files (`.lrc`, `.ttml`, `.txt`).
+    public var localLyricsDir: URL { applicationSupportRoot.appendingPathComponent("local_lyrics", isDirectory: true) }
+    /// User-imported local audio files and index (`local_audio/`), excluded from iCloud backup.
+    public var localAudioDir: URL { applicationSupportRoot.appendingPathComponent("local_audio", isDirectory: true) }
 
     // MARK: - Clearable cache paths (Caches)
 
@@ -235,6 +239,8 @@ public struct StorageDirectories: Equatable, Sendable {
     public var automixCacheDir: URL { cachesRoot.appendingPathComponent("automix", isDirectory: true) }
     /// Cover artwork disk cache (`images/`).
     public var imageCacheDir: URL { cachesRoot.appendingPathComponent("images", isDirectory: true) }
+    /// Persistent lyrics disk cache (`lyrics/`).
+    public var lyricsCacheDir: URL { cachesRoot.appendingPathComponent("lyrics", isDirectory: true) }
 
     /// Creates base directories and marks large offline folders as excluded from iCloud backup.
     public func ensureBaseDirectoriesExist(fileManager: FileManager = .default) throws {
@@ -244,12 +250,15 @@ public struct StorageDirectories: Equatable, Sendable {
             offlineAccountsRoot,
             extensionsRoot,
             listenHistoryParkedRoot,
+            localLyricsDir,
+            localAudioDir,
         ]
         for dir in persistentDirs {
             try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         try? SafeFileStore.setExcludedFromBackup(true, at: offlineRoot)
         try? SafeFileStore.setExcludedFromBackup(true, at: offlineAccountsRoot)
+        try? SafeFileStore.setExcludedFromBackup(true, at: localAudioDir)
 
         let cacheDirs = [
             cachesRoot,
@@ -257,6 +266,7 @@ public struct StorageDirectories: Equatable, Sendable {
             playbackCacheDir,
             automixCacheDir,
             imageCacheDir,
+            lyricsCacheDir,
         ]
         for dir in cacheDirs {
             try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)

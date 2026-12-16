@@ -9,6 +9,7 @@ struct SettingsView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.tabletMetrics) private var tabletMetrics
@@ -39,6 +40,9 @@ struct SettingsView: View {
             accountSection
             appearanceSection
             playbackSection
+            lyricsSettingsSection
+            sponsorBlockSection
+            offlineAndRecapSection
             if AstralDiagnosticsConfig.isEnabled {
                 diagnosticsSection
             }
@@ -79,6 +83,7 @@ struct SettingsView: View {
             Button(role: .destructive) {
                 playback.stopAndClear()
                 library.clearAll()
+                storage.signOutAccount()
                 router.reset()
                 session.signOut()
             } label: {
@@ -234,15 +239,275 @@ struct SettingsView: View {
         }
     }
 
+    private var equalizerSummary: String {
+        guard storage.equalizer.enabled else { return "Off" }
+        return storage.equalizer.preset.rawValue
+            .replacingOccurrences(of: "_", with: " ")
+            .capitalized
+    }
+
+    private var transitionSummary: String {
+        switch storage.settings.transitionMode {
+        case .off:
+            return "Off"
+        case .crossfade:
+            return "Crossfade (\(storage.settings.crossfadeSeconds) s)"
+        case .automix:
+            return "AutoMix"
+        }
+    }
+
     private var playbackSection: some View {
         Section {
-            settingsInfoRow(title: "Audio Quality", value: "Auto (Coming soon)")
-            settingsInfoRow(title: "Transitions & AutoMix", value: "Coming soon")
-            settingsInfoRow(title: "Equalizer", value: "Coming soon")
+            NavigationLink {
+                EqualizerPanelView(pref: storage.equalizer)
+            } label: {
+                settingsLinkRow(title: "Equalizer", value: equalizerSummary)
+            }
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            NavigationLink {
+                TransitionSettingsView(settings: storage.settings)
+            } label: {
+                settingsLinkRow(title: "Transitions & AutoMix", value: transitionSummary)
+            }
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Toggle(
+                "Autoplay Similar Songs",
+                isOn: Binding(
+                    get: { storage.settings.autoplaySimilar },
+                    set: { enabled in
+                        storage.settings.autoplaySimilar = enabled
+                        playback.setAutoplay(enabled)
+                    }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Toggle(
+                "Data Saver",
+                isOn: Binding(
+                    get: { storage.settings.dataSaverEnabled },
+                    set: { storage.settings.dataSaverEnabled = $0 }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
         } header: {
             Text("Playback")
                 .foregroundColor(tokens.secondaryText)
         }
+    }
+
+    private var lyricsSettingsSection: some View {
+        Section {
+            Toggle(
+                "Word-by-Word Sync",
+                isOn: Binding(
+                    get: { storage.settings.lyricsWordSync },
+                    set: { storage.settings.lyricsWordSync = $0 }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Toggle(
+                "Keep Screen On in Lyrics",
+                isOn: Binding(
+                    get: { storage.settings.lyricsKeepScreenOn },
+                    set: { storage.settings.lyricsKeepScreenOn = $0 }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Toggle(
+                "Extra Lyrics Sources",
+                isOn: Binding(
+                    get: { storage.settings.lyricsExtraSources },
+                    set: { storage.settings.lyricsExtraSources = $0 }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+        } header: {
+            Text("Lyrics")
+                .foregroundColor(tokens.secondaryText)
+        }
+    }
+
+    private var sponsorBlockSection: some View {
+        let sb = storage.settings.sponsorBlock
+        return Section {
+            Toggle(
+                "Skip Podcast Sponsors",
+                isOn: Binding(
+                    get: { sb.enabled },
+                    set: { enabled in
+                        var next = storage.settings.sponsorBlock
+                        next.enabled = enabled
+                        storage.settings.sponsorBlock = next
+                    }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            if sb.enabled {
+                sponsorBlockCategoryToggle(
+                    "Sponsor Segments",
+                    isOn: Binding(
+                        get: { sb.sponsor },
+                        set: { value in
+                            var next = storage.settings.sponsorBlock
+                            next.sponsor = value
+                            storage.settings.sponsorBlock = next
+                        }
+                    )
+                )
+                sponsorBlockCategoryToggle(
+                    "Self-Promotion",
+                    isOn: Binding(
+                        get: { sb.selfPromo },
+                        set: { value in
+                            var next = storage.settings.sponsorBlock
+                            next.selfPromo = value
+                            storage.settings.sponsorBlock = next
+                        }
+                    )
+                )
+                sponsorBlockCategoryToggle(
+                    "Intros & Outros",
+                    isOn: Binding(
+                        get: { sb.introOutro },
+                        set: { value in
+                            var next = storage.settings.sponsorBlock
+                            next.introOutro = value
+                            storage.settings.sponsorBlock = next
+                        }
+                    )
+                )
+                sponsorBlockCategoryToggle(
+                    "Interaction Reminders",
+                    isOn: Binding(
+                        get: { sb.interaction },
+                        set: { value in
+                            var next = storage.settings.sponsorBlock
+                            next.interaction = value
+                            storage.settings.sponsorBlock = next
+                        }
+                    )
+                )
+            }
+        } header: {
+            Text("Podcast SponsorBlock")
+                .foregroundColor(tokens.secondaryText)
+        } footer: {
+            Text("Queries SponsorBlock by 4-character SHA-256 hash prefix for Spotify podcast episodes.")
+                .foregroundColor(tokens.secondaryText)
+        }
+    }
+
+    private func sponsorBlockCategoryToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+    }
+
+    private var offlineAndRecapSection: some View {
+        Section {
+            Button {
+                router.push(.recap)
+            } label: {
+                settingsLinkRow(title: "Listening Recap", value: "")
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Button {
+                router.push(.downloads)
+            } label: {
+                settingsLinkRow(
+                    title: "Downloads",
+                    value: storage.downloadedTracks.isEmpty ? "" : "\(storage.downloadedTracks.count)"
+                )
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Button {
+                router.push(.localFiles)
+            } label: {
+                settingsLinkRow(title: "Local Audio Files", value: "")
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            Toggle(
+                "Show Local Files in Library",
+                isOn: Binding(
+                    get: { storage.settings.localFilesShown },
+                    set: { storage.settings.localFilesShown = $0 }
+                )
+            )
+            .tint(tokens.accent)
+            .foregroundColor(tokens.primaryText)
+            .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+            .listRowSeparatorTint(tokens.hairline)
+
+            settingsInfoRow(
+                title: "Playback Cache",
+                value: DownloadFormattingLogic.formatByteCount(storage.cacheBytes)
+            )
+
+            if storage.cacheBytes > 0 {
+                Button(role: .destructive) {
+                    storage.clearPlaybackCache()
+                } label: {
+                    Label("Clear Playback Cache", systemImage: "trash")
+                }
+                .listRowBackground(tokens.resolvedSurface(reduceTransparency: reduceTransparency))
+                .listRowSeparatorTint(tokens.hairline)
+            }
+        } header: {
+            Text("Library, Offline & Stats")
+                .foregroundColor(tokens.secondaryText)
+        }
+    }
+
+    private func settingsLinkRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundColor(tokens.primaryText)
+            Spacer(minLength: tokens.spacingSmall)
+            if !value.isEmpty {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundColor(tokens.secondaryText)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var diagnosticsSection: some View {

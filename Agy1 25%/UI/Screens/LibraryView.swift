@@ -21,6 +21,8 @@ struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var libraryOrg: LibraryOrganizationStore
     @EnvironmentObject private var playlistEditor: PlaylistEditingStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var localFiles: LocalFilesStore
     @EnvironmentObject private var lookStore: LookStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -280,6 +282,26 @@ struct LibraryView: View {
         }
     }
 
+    private var downloadsQuickLinkSubtitle: String {
+        let activeJobs = storage.downloadJobs.filter { $0.state == .queued || $0.state == .running }.count
+        let savedCount = storage.downloadedTracks.count
+        if activeJobs > 0 {
+            return activeJobs == 1 ? "1 active download" : "\(activeJobs) active downloads"
+        }
+        if savedCount > 0 {
+            return savedCount == 1 ? "1 downloaded track" : "\(savedCount) downloaded tracks"
+        }
+        return storage.hasDownloadBackend ? "No downloads yet" : "View offline downloads"
+    }
+
+    private var localFilesQuickLinkSubtitle: String {
+        let count = localFiles.items.count
+        if count == 0 {
+            return "Import audio from Files"
+        }
+        return count == 1 ? "1 local file" : "\(count) local files"
+    }
+
     private var quickLinksCard: some View {
         VStack(alignment: .leading, spacing: tokens.spacingSmall) {
             Text("Quick Access")
@@ -306,11 +328,60 @@ struct LibraryView: View {
 
                 quickLinkRow(
                     title: "Downloads",
-                    subtitle: "Offline playback is not available yet",
+                    subtitle: downloadsQuickLinkSubtitle,
                     systemImage: "arrow.down.circle.fill",
                     accentColor: Color(hex: 0x2F855A)
                 ) {
                     router.push(.downloads)
+                }
+
+                if storage.settings.localFilesShown {
+                    Rectangle()
+                        .fill(tokens.hairline)
+                        .frame(height: 1)
+                        .padding(.leading, 68)
+                        .accessibilityHidden(true)
+
+                    quickLinkRow(
+                        title: "Local Files",
+                        subtitle: localFilesQuickLinkSubtitle,
+                        systemImage: "folder.fill",
+                        accentColor: Color(hex: 0x2B5B6C)
+                    ) {
+                        router.push(.localFiles)
+                    }
+                }
+
+                Rectangle()
+                    .fill(tokens.hairline)
+                    .frame(height: 1)
+                    .padding(.leading, 68)
+                    .accessibilityHidden(true)
+
+                quickLinkRow(
+                    title: "Listening Recap",
+                    subtitle: "Top tracks, artists, and minutes",
+                    systemImage: "chart.bar.fill",
+                    accentColor: Color(hex: 0x8B5CF6)
+                ) {
+                    router.push(.recap)
+                }
+
+                if session.core != nil {
+                    Rectangle()
+                        .fill(tokens.hairline)
+                        .frame(height: 1)
+                        .padding(.leading, 68)
+                        .accessibilityHidden(true)
+
+                    quickLinkRow(
+                        title: "Live Radio",
+                        subtitle: "Browse stations, favorites, and recents",
+                        systemImage: "radio.fill",
+                        accentColor: Color(hex: 0xD97706)
+                    ) {
+                        router.push(.liveRadio)
+                    }
                 }
 
                 Rectangle()

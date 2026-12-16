@@ -11,9 +11,13 @@ struct NowPlayingSheetView: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var playback: PlaybackStore
     @EnvironmentObject private var lookStore: LookStore
+    @EnvironmentObject private var storage: AppStorageStore
+    @EnvironmentObject private var sponsorToast: SponsorBlockToastStore
+    @EnvironmentObject private var lyricTools: LyricToolsStore
 
     @State private var isQueuePresented = false
     @State private var isLyricsPresented = false
+    @State private var isMediaInfoPresented = false
 
     private var scrubberBinding: Binding<Double> {
         Binding(
@@ -45,11 +49,10 @@ struct NowPlayingSheetView: View {
                             onOpenShow: { details in
                                 router.closeNowPlaying()
                                 router.push(
-                                    .collection(
+                                    .podcastShow(
                                         id: details.showID,
                                         title: details.showName,
-                                        subtitle: "Podcast Show",
-                                        kind: .playlist,
+                                        publisher: details.track.artistName,
                                         accentHex: details.track.accentHex,
                                         artworkURL: details.track.artworkURL
                                     )
@@ -105,6 +108,7 @@ struct NowPlayingSheetView: View {
                     router.closeNowPlaying()
                     session.returnToSignIn()
                 })
+                SponsorBlockToastBanner()
             }
         }
         .sheet(isPresented: $isQueuePresented) {
@@ -117,7 +121,19 @@ struct NowPlayingSheetView: View {
             NowPlayingLyricsSheet()
                 .environmentObject(playback)
                 .environmentObject(lookStore)
+                .environmentObject(storage)
+                .environmentObject(lyricTools)
                 .astralMediumLargeSheetPresentation()
+        }
+        .sheet(isPresented: $isMediaInfoPresented) {
+            if let track = playback.currentTrack {
+                MediaInfoSheetContainer(
+                    data: MediaInfoData.from(
+                        track: track,
+                        providerName: session.core != nil ? session.selectedProvider.displayName : nil
+                    )
+                )
+            }
         }
     }
 
@@ -146,19 +162,68 @@ struct NowPlayingSheetView: View {
 
             Spacer()
 
-            Button {
-                isQueuePresented = true
-            } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(lookStore.tokens.primaryText)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityHidden(true)
+            if let track = playback.currentTrack {
+                Menu {
+                    Button {
+                        isMediaInfoPresented = true
+                    } label: {
+                        Label("Track Info & Credits", systemImage: "info.circle")
+                    }
+
+                    if playback.canStartRadio && !playback.isAdPlaying {
+                        Button {
+                            router.closeNowPlaying()
+                            router.push(
+                                .radio(
+                                    seedURI: track.id,
+                                    title: track.title,
+                                    accentHex: track.accentHex,
+                                    artworkURL: track.artworkURL
+                                )
+                            )
+                        } label: {
+                            Label("Start Radio", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                    }
+
+                    if storage.canEnqueueProviderDownloads && DownloadTrackIDLogic.bareTrackID(from: track.id) != nil {
+                        Button {
+                            storage.enqueueDownload(for: track)
+                        } label: {
+                            Label("Download", systemImage: "arrow.down.circle")
+                        }
+                    }
+
+                    Button {
+                        isQueuePresented = true
+                    } label: {
+                        Label("Open Queue", systemImage: "list.bullet")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(lookStore.tokens.primaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityHidden(true)
+                }
+                .accessibilityLabel("Track options")
+                .accessibilityHint("Shows track info and credits, radio, and queue actions")
+            } else {
+                Button {
+                    isQueuePresented = true
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(lookStore.tokens.primaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open queue")
+                .accessibilityHint("Shows the upcoming tracks")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open queue")
-            .accessibilityHint("Shows the upcoming tracks")
         }
     }
 

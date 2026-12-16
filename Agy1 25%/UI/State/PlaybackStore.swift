@@ -139,6 +139,8 @@ final class PlaybackStore: ObservableObject {
     private var observedRevision: Int?
     private var lastSeenCoreError: String?
     private var likedTrackCache: [String: TrackItem] = [:]
+    private var listenTracker: ListenSessionTracker?
+    private var trackedListenTrackID: String?
 
     init(
         registry: CatalogRegistry? = nil,
@@ -277,9 +279,111 @@ final class PlaybackStore: ObservableObject {
     func stopAndClear() {
         seekTask?.cancel()
         seekTask = nil
+        listenTracker?.reset()
+        trackedListenTrackID = nil
         core?.stop()
         resetPlaybackState()
         clearSessionState()
+    }
+
+    func attachListenTracker(_ tracker: ListenSessionTracker?) {
+        listenTracker = tracker
+        trackedListenTrackID = nil
+    }
+
+    var canStartRadio: Bool {
+        guard let core else { return false }
+        return core.provider == .spotify && core.signInState == .signedIn
+    }
+
+    func loadRadioTracks(seedURI: String) async throws -> [TrackItem] {
+        guard let core else {
+            throw CoreProviderFailure.signInRequired
+        }
+        let songs = try await core.radioTracks(seedURI: seedURI)
+        registry.register(songs)
+        return songs.map(TrackItem.init)
+    }
+
+    func setAutoplay(_ enabled: Bool) {
+        guard let core else { return }
+        try? core.setAutoplay(enabled)
+    }
+
+    func playDownloadedTrack(_ trackId: String) {
+        guard let core else { return }
+        Task { @MainActor in
+            do {
+                try await core.playDownloadedTrack(trackId)
+            } catch {
+                report(error)
+            }
+        }
+    }
+
+    func playLocalFile(track: TrackItem, fileURL: URL) {
+        let song = CatalogSong(
+            uri: track.id,
+            title: track.title,
+            artists: track.artistName.isEmpty ? [] : [track.artistName],
+            milliseconds: Int64(max(0, track.durationSeconds)) * 1_000,
+            playable: true,
+            albumTitle: track.albumTitle,
+            artworkURL: track.artworkURL,
+            isExplicit: track.isExplicit
+        )
+        registry.register([song])
+        if let core {
+            Task { @MainActor in
+                do {
+                    try await core.play(song, authorizedURL: fileURL)
+                } catch {
+                    report(error)
+                }
+            }
+        } else {
+            play(track, queue: [track])
+        }
+    }
+
+    private func updateListenSession(track: TrackItem?, isPlayingNow: Bool, isBufferingNow: Bool, isAdNow: Bool) {
+        guard let listenTracker else { return }
+        if isAdNow || track == nil {
+            if trackedListenTrackID != nil {
+                listenTracker.reset()
+                trackedListenTrackID = nil
+            }
+            return
+        }
+        guard let track else { return }
+        let activePlaying = isPlayingNow && !isBufferingNow
+        if trackedListenTrackID != track.id {
+            trackedListenTrackID = track.id
+            let source: ListenSource
+            if track.id.hasPrefix("local:file:") {
+                source = .local
+            } else if track.id.hasPrefix("ytmusic:") {
+                source = .youtubeMusic
+            } else {
+                source = .spotify
+            }
+            let artists = track.artistName
+                .components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let meta = ListenSessionTracker.TrackMetadata(
+                key: track.id,
+                title: track.title,
+                artist: track.artistName,
+                album: track.albumTitle,
+                cover: track.artworkURL?.absoluteString ?? "",
+                source: source,
+                artists: artists.isEmpty ? nil : artists
+            )
+            _ = listenTracker.beginTrack(meta, isPlaying: activePlaying)
+        } else {
+            _ = listenTracker.updatePlayback(isPlaying: activePlaying)
+        }
     }
 
     func dismissError() {
@@ -328,6 +432,12 @@ final class PlaybackStore: ObservableObject {
                recentlyPlayed.first?.id != newCurrent.id {
                 noteRecentlyPlayed(newCurrent)
             }
+            updateListenSession(
+                track: newCurrent,
+                isPlayingNow: playingNow,
+                isBufferingNow: snapshot.isBuffering,
+                isAdNow: snapshot.isAd
+            )
 
             let duration = snapshot.duration.isFinite ? max(0, snapshot.duration) : 0
             if liveDurationSeconds != duration { liveDurationSeconds = duration }
@@ -1079,6 +1189,12 @@ final class PlaybackStore: ObservableObject {
         if isLive {
             guard !isBuffering, !isAdPlaying else { return }
             currentTimeSeconds = min(currentTimeSeconds + deltaSeconds, durationSeconds)
+            updateListenSession(
+                track: currentTrack,
+                isPlayingNow: true,
+                isBufferingNow: false,
+                isAdNow: false
+            )
             return
         }
 

@@ -23,7 +23,12 @@ final class SingleTrackPlayer: ObservableObject {
     private var wantsPlayback = false
     private var interrupted = false
     private var timing: PlaybackTimeObservation?
-    private let player = AVPlayer()
+    private var player = AVPlayer()
+    private var media: NativeMedia?
+    private var speed: Float = 1
+    private var initialPosition: TimeInterval?
+    private var pendingSeek: TimeInterval?
+    private var seekGeneration = 0
     private let session = AVAudioSession.sharedInstance()
     private let controls: NowPlayingControls?
     private let observers = PlayerNotifications()
@@ -41,21 +46,24 @@ final class SingleTrackPlayer: ObservableObject {
     }
 
     func play(_ song: CatalogSong, authorizedURL url: URL) throws {
-        let host: String?
-        if #available(iOS 16.0, *) { host = url.host(percentEncoded: false) }
-        else { host = url.host }
-        guard song.playable, url.isFileURL || (url.scheme?.lowercased() == "https" && host != nil) else {
-            throw URLError(.unsupportedURL)
-        }
+        try play(song, media: NativeMedia(url: url), position: 0, quality: .auto)
+    }
+
+    func play(_ song: CatalogSong, media: NativeMedia, position: TimeInterval, quality: CoreStreamingQuality) throws {
+        guard song.playable else { throw PlaybackFailure.unavailable }
         try session.setCategory(.playback, mode: .default)
         try session.setActive(true)
         if self.song != nil { detachItem() }
+        if player.status == .failed { player = AVPlayer() }
         itemGeneration += 1
         let gen = itemGeneration
         self.song = song
-        let item = AVPlayerItem(url: url)
+        self.media = media
+        initialPosition = position > 0 && !song.isLiveRadio ? position : nil
+        let item = AVPlayerItem(asset: media.asset)
+        if media.streaming { item.preferredPeakBitRate = quality.preferredPeakBitRate }
         player.replaceCurrentItem(with: item)
-        controls?.bind(availability: .init(canGoNext: false, canGoBack: false, canSeek: true)) { [weak self] action in
+        controls?.bind(availability: .init(canGoNext: false, canGoBack: false, canSeek: !song.isLiveRadio)) { [weak self] action in
             guard let self else { return }
             do {
                 switch action {
@@ -75,8 +83,14 @@ final class SingleTrackPlayer: ObservableObject {
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self, self.itemGeneration == gen, let item = self.player.currentItem else { return }
-                if item.status == .failed { self.finish(item, failed: true) }
-                else { self.publish() }
+                if item.status == .failed { self.finish(item, failed: true); return }
+                if item.status == .readyToPlay, let target = self.initialPosition {
+                    self.initialPosition = nil
+                    let length = self.duration(of: item)
+                    if target < length - 1, self.seek(to: target, startAfterSeek: true) { return }
+                    if self.wantsPlayback && !self.interrupted { self.player.rate = self.speed }
+                }
+                self.publish()
             }
         }
         rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -106,8 +120,25 @@ final class SingleTrackPlayer: ObservableObject {
         }
         wantsPlayback = true
         CoreEventLog.info("playback", "native play")
-        player.play()
+        if initialPosition == nil { player.play() }
         publish()
+    }
+
+    func setQuality(_ quality: CoreStreamingQuality) {
+        guard media?.streaming == true else { return }
+        player.currentItem?.preferredPeakBitRate = quality.preferredPeakBitRate
+    }
+
+    func setSponsorMuted(_ muted: Bool) {
+        guard song?.isPodcastEpisode == true else { return }
+        player.isMuted = muted
+    }
+
+    func setEpisodeSpeed(_ value: Double) throws {
+        guard song?.isPodcastEpisode == true, EpisodePlayback.validSpeed(value),
+              let item = player.currentItem, item.status == .readyToPlay else { throw PlaybackFailure.unavailable }
+        speed = Float(value)
+        if wantsPlayback && !interrupted { player.rate = speed }
     }
 
     private func finish(_ item: AVPlayerItem, failed: Bool) {
@@ -183,21 +214,60 @@ final class SingleTrackPlayer: ObservableObject {
         observers.add(token)
     }
 
+    private func duration(of item: AVPlayerItem) -> Double {
+        let length = item.duration.seconds
+        if length.isFinite && length > 0 { return length }
+        return Double(max(0, song?.milliseconds ?? 0)) / 1_000
+    }
+
     @discardableResult
-    func seek(to seconds: Double) -> Bool {
-        guard seconds.isFinite, seconds >= 0, let item = player.currentItem else { return false }
-        let duration = item.duration.seconds
-        guard duration.isFinite, duration > 0 else { return false }
+    func seek(to seconds: Double, startAfterSeek: Bool = false,
+              completion: (@MainActor (Bool) -> Void)? = nil) -> Bool {
+        guard seconds.isFinite, seconds >= 0, song?.isLiveRadio != true,
+              let item = player.currentItem, item.status == .readyToPlay else { return false }
+        let length = duration(of: item)
+        guard length > 0 else { return false }
         let gen = itemGeneration
-        let time = CMTime(seconds: min(seconds, duration), preferredTimescale: 1_000)
+        seekGeneration += 1
+        let seekID = seekGeneration
+        let target = min(seconds, length)
+        pendingSeek = target
+        let time = CMTime(seconds: target, preferredTimescale: 1_000)
         player.seek(to: time) { [weak self] completed in
-            guard completed else { return }
             Task { @MainActor in
-                guard let self, self.itemGeneration == gen, self.player.currentItem != nil else { return }
+                guard let self, self.itemGeneration == gen, self.seekGeneration == seekID,
+                      let item = self.player.currentItem else {
+                    completion?(false)
+                    return
+                }
+                self.pendingSeek = nil
+                if startAfterSeek && !completed {
+                    self.finish(item, failed: true)
+                    completion?(false)
+                    return
+                }
+                if startAfterSeek && self.wantsPlayback && !self.interrupted {
+                    self.player.rate = self.speed
+                }
                 self.publish()
+                completion?(completed)
             }
         }
+        // KVO and periodic ticks may still see the previous time until completion.
+        publish()
         return true
+    }
+
+    /// Do not offer SponsorBlock Undo until AVPlayer confirms the seek on this item.
+    func seekAndWait(to seconds: Double) async throws {
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let started = seek(to: seconds) { completed in
+                if completed { continuation.resume() }
+                else { continuation.resume(throwing: CancellationError()) }
+            }
+            if !started { continuation.resume(throwing: PlaybackFailure.unavailable) }
+        }
     }
 
     func resume() throws {
@@ -209,7 +279,7 @@ final class SingleTrackPlayer: ObservableObject {
         try session.setActive(true)
         wantsPlayback = true
         CoreEventLog.info("playback", "native resume")
-        player.play()
+        if initialPosition == nil { player.rate = speed }
         publish()
     }
 
@@ -222,13 +292,16 @@ final class SingleTrackPlayer: ObservableObject {
     private func publish(updateLockScreen: Bool = true) {
         guard let song, let item = player.currentItem else { return }
         let seconds = item.duration.seconds
-        let duration: TimeInterval? = seconds.isFinite && seconds > 0 ? seconds :
-            (song.milliseconds > 0 ? Double(song.milliseconds) / 1000 : nil)
+        let duration: TimeInterval?
+        if song.isLiveRadio { duration = nil }
+        else if seconds.isFinite && seconds > 0 { duration = seconds }
+        else { duration = song.milliseconds > 0 ? Double(song.milliseconds) / 1000 : nil }
         let position = player.currentTime().seconds
-        let elapsed = position.isFinite ? max(0, position) : 0
+        let elapsed = initialPosition ?? pendingSeek ?? (position.isFinite ? max(0, position) : 0)
         let phase: State.Phase
         if interrupted { phase = .interrupted }
         else if !wantsPlayback { phase = .paused }
+        else if initialPosition != nil || pendingSeek != nil { phase = .buffering }
         else if player.timeControlStatus == .playing { phase = .playing }
         else { phase = .buffering }
         let previousPhase = state.phase
@@ -255,7 +328,12 @@ final class SingleTrackPlayer: ObservableObject {
         wantsPlayback = false
         interrupted = false
         player.pause()
+        player.isMuted = false
         player.replaceCurrentItem(with: nil)
+        media = nil
+        initialPosition = nil
+        pendingSeek = nil
+        speed = 1
         song = nil
     }
 
@@ -266,6 +344,11 @@ final class SingleTrackPlayer: ObservableObject {
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         state = State(song: nil, phase: .idle, elapsed: 0, duration: nil)
         stateChanged?(state, true)
+    }
+
+    func resetMediaServices() {
+        stop()
+        player = AVPlayer()
     }
 }
 

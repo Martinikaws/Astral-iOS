@@ -81,7 +81,9 @@ public final class AstralStorageCoordinator: ObservableObject, @unchecked Sendab
     public let recentSearches: RecentSearchesStore
     public let listenHistory: ListenHistoryStore
     public let listenTracker: ListenSessionTracker
+    public let listenBridge: PlaybackListenBridge
     public let localPlaylists: LocalPlaylistsStore
+    public let localAudio: LocalAudioImportStore
     public let libraryOutbox: LibraryOutboxStore
     public let offlineTracks: OfflineTrackStore
     public let playbackCache: PlaybackCacheStore
@@ -120,7 +122,12 @@ public final class AstralStorageCoordinator: ObservableObject, @unchecked Sendab
             fileManager: fileManager
         )
         self.listenTracker = ListenSessionTracker(historyStore: listenHistory)
+        self.listenBridge = PlaybackListenBridge(historyStore: listenHistory, tracker: listenTracker)
         self.localPlaylists = LocalPlaylistsStore(
+            directories: directories,
+            fileManager: fileManager
+        )
+        self.localAudio = LocalAudioImportStore(
             directories: directories,
             fileManager: fileManager
         )
@@ -190,9 +197,10 @@ public final class AstralStorageCoordinator: ObservableObject, @unchecked Sendab
         lock.withSync { currentAccount }
     }
 
-    /// Loads disk-backed indexes (`local_playlists.json`, offline download index, playback cache).
+    /// Loads disk-backed indexes (`local_playlists.json`, local audio index, offline download index, playback cache).
     public func loadPersistentStores() {
         localPlaylists.load()
+        localAudio.load()
         _ = offlineTracks.load()
         playbackCache.load()
     }
@@ -204,7 +212,7 @@ public final class AstralStorageCoordinator: ObservableObject, @unchecked Sendab
         _ account: AstralAccountScope,
         outboxSender: LibraryOutboxSender? = nil
     ) -> AccountActivationReport {
-        listenTracker.reset()
+        listenBridge.reset()
 
         settings.activeProfile = account.settingsProfile
         settings.accountProvider = account.provider.rawValue
@@ -245,7 +253,7 @@ public final class AstralStorageCoordinator: ObservableObject, @unchecked Sendab
             return old
         }
 
-        listenTracker.reset()
+        listenBridge.reset()
         libraryOutbox.attachSender(nil)
         libraryOutbox.signedOut()
         listenHistory.park(accountKey: previous?.storageKey)
