@@ -29,7 +29,7 @@ struct LyricToolsSheetView: View {
         return LyricToolsLogic.shareText(
             title: track.title,
             artist: track.artistName,
-            lines: timeline.lines.map(\.text)
+            lines: timeline.lines.map(\.fullText)
         )
     }
 
