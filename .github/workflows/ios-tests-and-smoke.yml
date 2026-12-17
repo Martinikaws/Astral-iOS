@@ -16,7 +16,7 @@ jobs:
   tests-and-smoke:
     runs-on: macos-15
     env:
-      SPEC_DIR: "Agy2 25%/Build"
+      SPEC_DIR: "sol-c 25%/Build"
       OUT: ${{ github.workspace }}/ci-out
     steps:
       - uses: actions/checkout@v6
@@ -34,7 +34,7 @@ jobs:
       - name: Unit tests, Codex core (SwiftPM, iOS Simulator)
         id: t_core
         continue-on-error: true
-        working-directory: "Codex 30%"
+        working-directory: "sol-a 25%"
         run: |
           xcodebuild -list > "$OUT/codex-schemes.txt" 2>&1 || true
           SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralCoreChecks" | head -n 1 | xargs)
@@ -45,7 +45,7 @@ jobs:
       - name: Unit tests, Agy2 modules (SwiftPM, iOS Simulator)
         id: t_agy2
         continue-on-error: true
-        working-directory: "Agy2 25%"
+        working-directory: "sol-c 25%"
         run: |
           xcodebuild -list > "$OUT/agy2-schemes.txt" 2>&1 || true
           SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralAgy2Checks" | head -n 1 | xargs)
@@ -58,7 +58,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          node --test "Codex 30%/Checks/ProviderBridges.test.js" 2>&1 | tee "$OUT/tests-bridges.log"
+          node --test "sol-a 25%/Checks/ProviderBridges.test.js" 2>&1 | tee "$OUT/tests-bridges.log"
 
       - name: Collect crash reports from the test runs
         if: always()
@@ -133,7 +133,7 @@ jobs:
           mkdir -p "$OUT/ui-tour"
           xcrun simctl io "$IPAD" recordVideo --codec=h264 --force "$OUT/ui-tour/tour.mp4" &
           REC=$!
-          cd "Claude 20%/UITests"
+          cd "CC 25%/UITests"
           xcodegen generate --spec project.yml
           set +e
           TEST_RUNNER_SHOT_DIR="$OUT/ui-tour" xcodebuild test -project AstralUI.xcodeproj -scheme AstralUI \

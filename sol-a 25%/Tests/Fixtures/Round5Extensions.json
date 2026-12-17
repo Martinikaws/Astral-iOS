@@ -1,0 +1,25 @@
+{
+  "sections": [
+    { "type": "section", "title": "  Fresh finds  ", "subtitle": "From LRCLIB", "blocks": [
+      { "type": "tracks", "title": "Songs", "items": [
+        { "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC", "title": "Song", "subtitle": "Artist",
+          "image": "https://i.scdn.co/image/abc" } ] },
+      { "type": "button", "label": "Refresh", "icon": "not-an-icon", "action": "refresh_now" },
+      { "type": "hologram", "label": "From a newer extension" },
+      { "type": "image", "url": "https://images.example.org/a.jpg", "ratio": 9, "open": "spotify:album:1abc" }
+    ] },
+    { "type": "card", "title": "Loose card", "action": "open.card" },
+    { "type": "text", "text": "Hello", "style": "caption" }
+  ],
+  "menuOnHome": [ { "type": "menu", "label": "Do", "action": "x" } ],
+  "wrongItemKind": [ { "type": "albums", "items": [ { "uri": "spotify:track:abc", "title": "Not an album" } ] } ],
+  "localImage": [ { "type": "card", "title": "x", "image": "https://192.168.1.4/cover.jpg" } ],
+  "plainHTTPImage": [ { "type": "card", "title": "x", "image": "http://images.example.org/a.jpg" } ],
+  "openAndAction": [ { "type": "card", "title": "x", "open": "spotify:track:abc", "action": "y" } ],
+  "badAction": [ { "type": "button", "label": "x", "action": "has spaces" } ],
+  "nestedSection": [ { "type": "section", "blocks": [ { "type": "section", "blocks": [] } ] } ],
+  "eleven": [ { "type": "text", "text": "1" }, { "type": "text", "text": "2" }, { "type": "text", "text": "3" },
+              { "type": "text", "text": "4" }, { "type": "text", "text": "5" }, { "type": "text", "text": "6" },
+              { "type": "text", "text": "7" }, { "type": "text", "text": "8" }, { "type": "text", "text": "9" },
+              { "type": "text", "text": "10" }, { "type": "text", "text": "11" } ]
+}

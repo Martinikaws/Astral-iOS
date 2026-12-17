@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Status: unbuilt (written without Xcode / macOS; never executed in GitHub Actions yet)
+#
+# Astral iOS port — unsigned .ipa build workflow for GitHub Actions (macOS runner).
+#
+# IMPORTANT: Keep this file in `sol-c 25%/Build/ios-unsigned-ipa.yml` until the person
+# approves moving it to `.github/workflows/ios-unsigned-ipa.yml` at the repository root.
+#
+# Verification notes (checked against GitHub Actions, XcodeGen, and xcodebuild docs):
+#   - Verified runner label: `macos-15` (GA Apple Silicon macOS 15 runner; note `macos-latest`
+#     began transitioning to `macos-26` in mid-2026, so pinning `macos-15` keeps the Xcode
+#     environment predictable — verify in current GitHub Actions runner-images docs when activating).
+#   - Verified actions: `actions/checkout@v6`, `actions/upload-artifact@v6` (current major versions).
+#   - Verified XcodeGen CLI flags: `xcodegen generate --spec <path> --project <dir>`.
+#   - Verified xcodebuild flags: `-project`, `-scheme`, `-configuration Release`, `-sdk iphoneos`,
+#     `-destination "generic/platform=iOS"`, `-derivedDataPath`, `CODE_SIGN_IDENTITY=""`,
+#     `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGNING_ALLOWED=NO`.
+#   - TODO (when moving to .github/workflows/): Update `SPEC_DIR` below to match the actual
+#     repository layout (currently assumes repo root is `..Astral-iOS/` so `project.yml` is at
+#     `sol-c 25%/Build/project.yml`).
+#   - TODO (verify in current docs): If the runner has multiple Xcode versions installed, pin a
+#     specific one with `sudo xcode-select -s /Applications/Xcode_<ver>.app/Contents/Developer`.
+
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  # TODO: Uncomment `push` / `pull_request` triggers once the repo layout and first manual
+  # workflow_dispatch build succeed.
+  # push:
+  #   branches: [ main ]
+  # pull_request:
+  #   branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned iOS IPA (iOS 15.0+)
+    runs-on: macos-15
+
+    env:
+      # TODO: Update SPEC_DIR if `project.yml` is moved when activating `.github/workflows/`.
+      SPEC_DIR: "sol-c 25%/Build"
+      SCHEME: "Astral"
+      CONFIGURATION: "Release"
+      IPA_NAME: "Astral-unsigned.ipa"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set build dir
+        run: echo "BUILD_DIR=$RUNNER_TEMP/astral-ios-build" >> "$GITHUB_ENV"
+
+      - name: Inspect toolchain versions
+        run: |
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project with XcodeGen
+        run: |
+          xcodegen generate \
+            --spec "${SPEC_DIR}/project.yml" \
+            --project "${SPEC_DIR}"
+          ls -la "${SPEC_DIR}/Astral.xcodeproj"
+
+      - name: Build unsigned iOS app bundle (iphoneos)
+        run: |
+          mkdir -p "${BUILD_DIR}"
+          xcodebuild \
+            -project "${SPEC_DIR}/Astral.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -configuration "${CONFIGURATION}" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${BUILD_DIR}/DerivedData" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Package Payload/ into unsigned .ipa
+        run: |
+          APP_PATH="${BUILD_DIR}/DerivedData/Build/Products/${CONFIGURATION}-iphoneos/${SCHEME}.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "ERROR: Expected app bundle not found at ${APP_PATH}" >&2
+            find "${BUILD_DIR}/DerivedData/Build/Products" -maxdepth 3 || true
+            exit 1
+          fi
+
+          STAGE_DIR="${BUILD_DIR}/ipa-stage"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}/Payload"
+          cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+
+          # Strip any stray signature directory so the output is strictly unsigned for re-signing.
+          rm -rf "${STAGE_DIR}/Payload/${SCHEME}.app/_CodeSignature"
+
+          IPA_PATH="${BUILD_DIR}/${IPA_NAME}"
+          (
+            cd "${STAGE_DIR}"
+            zip -qry "${IPA_PATH}" Payload
+          )
+
+          ls -lh "${IPA_PATH}"
+          shasum -a 256 "${IPA_PATH}"
+
+      - name: Upload unsigned .ipa artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Astral-unsigned-ipa
+          path: "${{ runner.temp }}/astral-ios-build/Astral-unsigned.ipa"
+          retention-days: 14
+          if-no-files-found: error

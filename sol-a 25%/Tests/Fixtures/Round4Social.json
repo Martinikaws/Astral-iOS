@@ -1,0 +1,62 @@
+{
+  "sessionSnake": {
+    "session_id": "4f1c2a",
+    "join_session_token": "JoinToken_9",
+    "is_session_owner": false,
+    "queue_only_mode": true,
+    "session_owner_id": "beef01",
+    "session_members": [
+      {"id": "beef01", "username": "hostuser", "display_name": "Host Person", "image_url": "https://i.scdn.co/image/host"},
+      {"id": "cafe02", "username": "me.user", "display_name": "Me"},
+      {"id": "dead03", "image_url": "http://insecure.example/avatar"},
+      {"display_name": "No id"}
+    ]
+  },
+  "sessionCamel": {
+    "sessionId": "77aa",
+    "joinSessionToken": "bad token/../x",
+    "sessionMembers": [
+      {"username": "me.user", "displayName": "Me", "isHost": true},
+      {"username": "guest", "displayName": "Guest", "isHost": false}
+    ]
+  },
+  "devices": [
+    {"id": "local01", "name": "Web Player (Safari)", "type": "Computer", "isActive": true, "isLocal": true, "volume": 0.5},
+    {"id": "speaker01", "name": "Kitchen", "type": "CAST_AUDIO", "isActive": false, "isLocal": false, "volume": 0.257},
+    {"id": "tv01", "name": "Living Room", "type": "TV", "isActive": false, "isLocal": false, "volume": null},
+    {"id": "big01", "name": "Old Speaker", "type": "Speaker", "isActive": false, "isLocal": false, "volume": 32768},
+    {"id": "bad id", "name": "Rejected", "type": "Speaker"}
+  ],
+  "buddylist": {
+    "friends": [
+      {
+        "timestamp": 1700000000000,
+        "user": {"uri": "spotify:user:alice", "name": "Alice", "imageUrl": "https://i.scdn.co/image/alice"},
+        "track": {
+          "uri": "spotify:track:0123456789012345678901", "name": "Song A", "imageUrl": "https://i.scdn.co/image/a",
+          "album": {"uri": "spotify:album:0123456789012345678901", "name": "Album A"},
+          "artist": {"uri": "spotify:artist:0123456789012345678901", "name": "Artist A"},
+          "context": {"uri": "spotify:playlist:0123456789012345678901", "name": "Mix", "index": 0}
+        }
+      },
+      {
+        "timestamp": 1700000500000,
+        "user": {"uri": "spotify:user:bob", "imageUrl": ""},
+        "track": {"uri": "spotify:track:1123456789012345678901", "name": "Song B", "artist": {"name": "Artist B"}}
+      },
+      {"timestamp": 1700000900000, "user": {"uri": "spotify:user:carol", "name": "Carol"}},
+      {"timestamp": 1700000900000, "user": {"uri": "spotify:artist:x"}, "track": {"uri": "spotify:track:2123456789012345678901"}}
+    ]
+  },
+  "profile": {
+    "uri": "spotify:user:alice",
+    "name": "Alice",
+    "image_url": "https://i.scdn.co/image/alice",
+    "followers_count": 1,
+    "following_count": 12,
+    "public_playlists": [
+      {"uri": "spotify:playlist:0123456789012345678901", "name": "Road Trip", "owner_name": "Alice", "image_url": "https://mosaic.scdn.co/640/a"},
+      {"uri": "spotify:album:0123456789012345678901", "name": "Not a playlist"}
+    ]
+  }
+}

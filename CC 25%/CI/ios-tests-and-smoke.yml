@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Status: unbuilt (first run pending). Runs the two SwiftPM test suites on an iOS Simulator and
+# launches the app once on a simulator with screenshots. Logs are always uploaded. Test or smoke
+# failures are reported in the job summary and do not hide the logs (continue-on-error on each step).
+# Device and simulator names change with the runner image, so the simulator is picked dynamically
+# (xcrun simctl list). simctl subcommands used: list, boot, bootstatus, install, launch, io screenshot.
+name: iOS tests and simulator smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests-and-smoke:
+    runs-on: macos-15
+    env:
+      SPEC_DIR: "sol-c 25%/Build"
+      OUT: ${{ github.workspace }}/ci-out
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prepare output folder
+        run: mkdir -p "$OUT"
+
+      - name: Pick an iPhone simulator
+        run: |
+          xcrun simctl list devices available | tee "$OUT/simulators.txt"
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone" | head -n 1 | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Using simulator $UDID"
+
+      - name: Unit tests, Codex core (SwiftPM, iOS Simulator)
+        id: t_core
+        continue-on-error: true
+        working-directory: "sol-a 25%"
+        run: |
+          xcodebuild -list > "$OUT/codex-schemes.txt" 2>&1 || true
+          SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralCoreChecks" | head -n 1 | xargs)
+          echo "scheme: $SCHEME"
+          set -o pipefail
+          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-codex.log" | tail -n 40
+
+      - name: Unit tests, Agy2 modules (SwiftPM, iOS Simulator)
+        id: t_agy2
+        continue-on-error: true
+        working-directory: "sol-c 25%"
+        run: |
+          xcodebuild -list > "$OUT/agy2-schemes.txt" 2>&1 || true
+          SCHEME=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E "AstralAgy2Checks" | head -n 1 | xargs)
+          echo "scheme: $SCHEME"
+          set -o pipefail
+          xcodebuild test -scheme "$SCHEME" -destination "id=$UDID" COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/tests-agy2.log" | tail -n 40
+
+      - name: JS provider bridge tests (Node)
+        id: t_bridges
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          node --test "sol-a 25%/Checks/ProviderBridges.test.js" 2>&1 | tee "$OUT/tests-bridges.log"
+
+      - name: Collect crash reports from the test runs
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p "$OUT/crash"
+          ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tee "$OUT/crash/list.txt" || true
+          cp ~/Library/Logs/DiagnosticReports/*.ips "$OUT/crash/" 2>/dev/null || true
+          cp ~/Library/Logs/DiagnosticReports/*.crash "$OUT/crash/" 2>/dev/null || true
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Build the app for the simulator
+        id: build_sim
+        continue-on-error: true
+        run: |
+          xcodegen generate --spec "${SPEC_DIR}/project.yml" --project "${SPEC_DIR}"
+          set -o pipefail
+          xcodebuild -project "${SPEC_DIR}/Astral.xcodeproj" -scheme Astral -configuration Debug \
+            -sdk iphonesimulator -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$OUT/build-sim.log" | tail -n 20
+
+      - name: Launch on the simulator and take screenshots
+        id: smoke
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" "$BID" | tee "$OUT/launch.txt"
+          sleep 6
+          xcrun simctl io "$UDID" screenshot "$OUT/screen-1-launch.png"
+          sleep 6
+          xcrun simctl io "$UDID" screenshot "$OUT/screen-2-after-12s.png"
+          # a crash on launch leaves a report; the process list shows whether the app is still alive
+          xcrun simctl spawn "$UDID" launchctl list | grep -i astral | tee "$OUT/alive.txt" || echo "app process not found" | tee "$OUT/alive.txt"
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tee "$OUT/crash-reports.txt" || true
+
+      - name: Launch on an iPad simulator and take a screenshot
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          IPAD=$(xcrun simctl list devices available | grep -E "iPad" | head -n 1 | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          xcrun simctl boot "$IPAD" || true
+          xcrun simctl bootstatus "$IPAD" -b
+          xcrun simctl install "$IPAD" "$APP"
+          xcrun simctl launch "$IPAD" "$BID" | tee "$OUT/launch-ipad.txt"
+          sleep 12
+          xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad.png"
+          xcrun simctl spawn "$IPAD" launchctl list | grep -i astral | tee "$OUT/alive-ipad.txt" || echo "app process not found" | tee "$OUT/alive-ipad.txt"
+          xcrun simctl terminate "$IPAD" "$BID" || true
+          xcrun simctl launch "$IPAD" "$BID" -astralPreview
+          sleep 10
+          xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad-shell.png"
+
+      - name: UI tour on an iPad simulator (screenshots, video, accessibility trees)
+        id: tour
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          IPAD=$(xcrun simctl list devices available | grep -E "iPad" | head -n 1 | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          xcrun simctl boot "$IPAD" || true
+          xcrun simctl bootstatus "$IPAD" -b
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          xcrun simctl install "$IPAD" "$APP"
+          mkdir -p "$OUT/ui-tour"
+          xcrun simctl io "$IPAD" recordVideo --codec=h264 --force "$OUT/ui-tour/tour.mp4" &
+          REC=$!
+          cd "CC 25%/UITests"
+          xcodegen generate --spec project.yml
+          set +e
+          TEST_RUNNER_SHOT_DIR="$OUT/ui-tour" xcodebuild test -project AstralUI.xcodeproj -scheme AstralUI \
+            -destination "id=$IPAD" -resultBundlePath "$OUT/ui-tour/result.xcresult" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$OUT/ui-tour/xcodebuild.log" | tail -n 40
+          STATUS=${PIPESTATUS[0]}
+          kill -INT $REC 2>/dev/null; sleep 3
+          ls "$OUT/ui-tour" | tee "$OUT/ui-tour/files.txt"
+          exit $STATUS
+
+      - name: Zip a simulator build of the app (Appetize or any simulator)
+        id: simzip
+        if: steps.build_sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd "$SPEC_DIR"
+          xcodebuild -project Astral.xcodeproj -scheme Astral -configuration Debug \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO -derivedDataPath "$RUNNER_TEMP/dd-both" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -n 15
+          APP=$(find "$RUNNER_TEMP/dd-both/Build/Products" -name "Astral.app" -maxdepth 3 | head -n 1)
+          lipo -info "$APP/Astral" | tee "$OUT/simulator-app-archs.txt"
+          ditto -c -k --keepParent "$APP" "$OUT/Astral-simulator-app.zip"
+          ls -la "$OUT/Astral-simulator-app.zip"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## iOS tests and simulator smoke"
+            echo "- Codex core tests: ${{ steps.t_core.outcome }}"
+            echo "- Agy2 module tests: ${{ steps.t_agy2.outcome }}"
+            echo "- JS provider bridge tests: ${{ steps.t_bridges.outcome }}"
+            echo "- Simulator build: ${{ steps.build_sim.outcome }}"
+            echo "- Launch and screenshots: ${{ steps.smoke.outcome }}"
+            echo "- iPad UI tour: ${{ steps.tour.outcome }}"
+            echo "- Simulator app zip: ${{ steps.simzip.outcome }}"
+            echo ""
+            echo "Test counts:"
+            grep -hE "Executed [0-9]+ tests" "$OUT"/tests-*.log 2>/dev/null | tail -n 4 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the simulator app zip on its own
+        if: steps.simzip.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Astral-simulator-app
+          path: ci-out/Astral-simulator-app.zip
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-logs-and-screenshots
+          path: ci-out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Fail job if required unit tests or simulator build failed
+        if: always()
+        run: |
+          if [ "${{ steps.t_core.outcome }}" != "success" ] || \
+             [ "${{ steps.t_agy2.outcome }}" != "success" ] || \
+             [ "${{ steps.t_bridges.outcome }}" != "success" ] || \
+             [ "${{ steps.build_sim.outcome }}" != "success" ]; then
+            echo "Required check failed: t_core=${{ steps.t_core.outcome }} t_agy2=${{ steps.t_agy2.outcome }} t_bridges=${{ steps.t_bridges.outcome }} build_sim=${{ steps.build_sim.outcome }}" >&2
+            exit 1
+          fi

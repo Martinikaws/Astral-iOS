@@ -3,7 +3,7 @@
 #
 # Astral iOS port — unsigned .ipa build workflow for GitHub Actions (macOS runner).
 #
-# IMPORTANT: Keep this file in `Agy2 25%/Build/ios-unsigned-ipa.yml` until the person
+# IMPORTANT: Keep this file in `sol-c 25%/Build/ios-unsigned-ipa.yml` until the person
 # approves moving it to `.github/workflows/ios-unsigned-ipa.yml` at the repository root.
 #
 # Verification notes (checked against GitHub Actions, XcodeGen, and xcodebuild docs):
@@ -17,7 +17,7 @@
 #     `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGNING_ALLOWED=NO`.
 #   - TODO (when moving to .github/workflows/): Update `SPEC_DIR` below to match the actual
 #     repository layout (currently assumes repo root is `..Astral-iOS/` so `project.yml` is at
-#     `Agy2 25%/Build/project.yml`).
+#     `sol-c 25%/Build/project.yml`).
 #   - TODO (verify in current docs): If the runner has multiple Xcode versions installed, pin a
 #     specific one with `sudo xcode-select -s /Applications/Xcode_<ver>.app/Contents/Developer`.
 
@@ -42,7 +42,7 @@ jobs:
 
     env:
       # TODO: Update SPEC_DIR if `project.yml` is moved when activating `.github/workflows/`.
-      SPEC_DIR: "Agy2 25%/Build"
+      SPEC_DIR: "sol-c 25%/Build"
       SCHEME: "Astral"
       CONFIGURATION: "Release"
       IPA_NAME: "Astral-unsigned.ipa"
