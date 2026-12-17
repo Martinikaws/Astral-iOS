@@ -1293,7 +1293,7 @@ final class PlaybackStore: ObservableObject {
                     LibraryFeedbackBanner(
                         kind: .error,
                         message: failure?.uiDisplayMessage ?? "Could not update saved episodes.",
-                        requiresSignIn: failure?.requiresSignIn ?? false
+                        requiresSignIn: failure?.uiAction == .signIn
                     ),
                     autoDismiss: false
                 )
