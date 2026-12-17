@@ -208,6 +208,26 @@ public struct CustomThemeDefinition: Identifiable, Codable, Equatable, Hashable,
     public let usesAmbientGlow: Bool?
     public let usesFloatingGlass: Bool?
 
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        author = try values.decodeIfPresent(String.self, forKey: .author) ?? ""
+        version = try values.decodeIfPresent(String.self, forKey: .version) ?? "1.0"
+        backgroundHex = try values.decode(String.self, forKey: .backgroundHex)
+        surfaceHex = try values.decode(String.self, forKey: .surfaceHex)
+        elevatedSurfaceHex = try values.decodeIfPresent(String.self, forKey: .elevatedSurfaceHex)
+        accentHex = try values.decode(String.self, forKey: .accentHex)
+        onAccentHex = try values.decodeIfPresent(String.self, forKey: .onAccentHex)
+        primaryTextHex = try values.decodeIfPresent(String.self, forKey: .primaryTextHex)
+        secondaryTextHex = try values.decodeIfPresent(String.self, forKey: .secondaryTextHex)
+        hairlineHex = try values.decodeIfPresent(String.self, forKey: .hairlineHex)
+        cardCornerRadius = try values.decodeIfPresent(Double.self, forKey: .cardCornerRadius)
+        usesStarfield = try values.decodeIfPresent(Bool.self, forKey: .usesStarfield)
+        usesAmbientGlow = try values.decodeIfPresent(Bool.self, forKey: .usesAmbientGlow)
+        usesFloatingGlass = try values.decodeIfPresent(Bool.self, forKey: .usesFloatingGlass)
+    }
+
     public init(
         id: String,
         name: String,

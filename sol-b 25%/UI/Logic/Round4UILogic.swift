@@ -408,6 +408,6 @@ public enum PlaybackDiagnosticsLogic {
         if abs(speed - 1.0) < 0.01 { return "1x" }
         if abs(speed - 2.0) < 0.01 { return "2x" }
         if abs(speed - 1.5) < 0.01 { return "1.5x" }
-        return String(format: "%.2gx", speed)
+        return String(format: "%.3gx", speed)
     }
 }
