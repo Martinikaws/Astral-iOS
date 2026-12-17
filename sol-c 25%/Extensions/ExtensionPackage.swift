@@ -412,7 +412,7 @@ public enum ExtensionZipArchive {
                 let encodedCount: Int = src.withUnsafeBufferPointer { srcBuf in
                     dst.withUnsafeMutableBufferPointer { dstBuf in
                         guard let s = srcBuf.baseAddress, let d = dstBuf.baseAddress else { return 0 }
-                        return compression_encode_buffer(d, dst.count, s, src.count, nil, COMPRESSION_ZLIB)
+                        return compression_encode_buffer(d, dstBuf.count, s, srcBuf.count, nil, COMPRESSION_ZLIB)
                     }
                 }
                 if encodedCount > 0 {
