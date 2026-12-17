@@ -126,6 +126,7 @@ jobs:
 
       - name: Launch on an iPad simulator and take a screenshot
         id: ipad
+        timeout-minutes: 10
         if: steps.build_sim.outcome == 'success'
         continue-on-error: true
         run: |
@@ -153,6 +154,7 @@ jobs:
 
       - name: UI tour on an iPad simulator (screenshots, video, accessibility trees)
         id: tour
+        timeout-minutes: 15
         if: steps.build_sim.outcome == 'success'
         continue-on-error: true
         run: |
