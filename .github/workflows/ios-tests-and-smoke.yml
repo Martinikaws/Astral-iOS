@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   tests-and-smoke:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       SPEC_DIR: "sol-c 25%/Build"
       OUT: ${{ github.workspace }}/ci-out
@@ -60,6 +60,14 @@ jobs:
           set -o pipefail
           node --test "sol-a 25%/Checks/ProviderBridges.test.js" 2>&1 | tee "$OUT/tests-bridges.log"
 
+      - name: Unit tests, UI logic (SwiftPM, macOS host)
+        id: t_uilogic
+        continue-on-error: true
+        working-directory: "sol-b 25%"
+        run: |
+          set -o pipefail
+          swift test --scratch-path "$RUNNER_TEMP/spm-uilogic" 2>&1 | tee "$OUT/tests-uilogic.log"
+
       - name: Collect crash reports from the test runs
         if: always()
         continue-on-error: true
@@ -70,7 +78,7 @@ jobs:
           cp ~/Library/Logs/DiagnosticReports/*.crash "$OUT/crash/" 2>/dev/null || true
 
       - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Build the app for the simulator
         id: build_sim
@@ -98,10 +106,18 @@ jobs:
           sleep 6
           xcrun simctl io "$UDID" screenshot "$OUT/screen-2-after-12s.png"
           # a crash on launch leaves a report; the process list shows whether the app is still alive
-          xcrun simctl spawn "$UDID" launchctl list | grep -i astral | tee "$OUT/alive.txt" || echo "app process not found" | tee "$OUT/alive.txt"
+          ALIVE=0
+          if xcrun simctl spawn "$UDID" launchctl list | grep -iE '^[0-9]+[[:space:]].*astral' > "$OUT/alive.txt"; then
+            cat "$OUT/alive.txt"
+          else
+            echo "app process not found" | tee "$OUT/alive.txt"
+            ALIVE=1
+          fi
           ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tee "$OUT/crash-reports.txt" || true
+          exit $ALIVE
 
       - name: Launch on an iPad simulator and take a screenshot
+        id: ipad
         if: steps.build_sim.outcome == 'success'
         continue-on-error: true
         run: |
@@ -114,11 +130,18 @@ jobs:
           xcrun simctl launch "$IPAD" "$BID" | tee "$OUT/launch-ipad.txt"
           sleep 12
           xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad.png"
-          xcrun simctl spawn "$IPAD" launchctl list | grep -i astral | tee "$OUT/alive-ipad.txt" || echo "app process not found" | tee "$OUT/alive-ipad.txt"
+          ALIVE=0
+          if xcrun simctl spawn "$IPAD" launchctl list | grep -iE '^[0-9]+[[:space:]].*astral' > "$OUT/alive-ipad.txt"; then
+            cat "$OUT/alive-ipad.txt"
+          else
+            echo "app process not found" | tee "$OUT/alive-ipad.txt"
+            ALIVE=1
+          fi
           xcrun simctl terminate "$IPAD" "$BID" || true
           xcrun simctl launch "$IPAD" "$BID" -astralPreview
           sleep 10
           xcrun simctl io "$IPAD" screenshot "$OUT/screen-ipad-shell.png"
+          exit $ALIVE
 
       - name: UI tour on an iPad simulator (screenshots, video, accessibility trees)
         id: tour
@@ -168,8 +191,10 @@ jobs:
             echo "- Codex core tests: ${{ steps.t_core.outcome }}"
             echo "- Agy2 module tests: ${{ steps.t_agy2.outcome }}"
             echo "- JS provider bridge tests: ${{ steps.t_bridges.outcome }}"
+            echo "- UI logic tests: ${{ steps.t_uilogic.outcome }}"
             echo "- Simulator build: ${{ steps.build_sim.outcome }}"
             echo "- Launch and screenshots: ${{ steps.smoke.outcome }}"
+            echo "- iPad launch: ${{ steps.ipad.outcome }}"
             echo "- iPad UI tour: ${{ steps.tour.outcome }}"
             echo "- Simulator app zip: ${{ steps.simzip.outcome }}"
             echo ""
@@ -196,13 +221,17 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Fail job if required unit tests or simulator build failed
+      - name: Fail job if a required check failed
         if: always()
         run: |
           if [ "${{ steps.t_core.outcome }}" != "success" ] || \
              [ "${{ steps.t_agy2.outcome }}" != "success" ] || \
              [ "${{ steps.t_bridges.outcome }}" != "success" ] || \
-             [ "${{ steps.build_sim.outcome }}" != "success" ]; then
-            echo "Required check failed: t_core=${{ steps.t_core.outcome }} t_agy2=${{ steps.t_agy2.outcome }} t_bridges=${{ steps.t_bridges.outcome }} build_sim=${{ steps.build_sim.outcome }}" >&2
+             [ "${{ steps.t_uilogic.outcome }}" != "success" ] || \
+             [ "${{ steps.build_sim.outcome }}" != "success" ] || \
+             [ "${{ steps.smoke.outcome }}" != "success" ] || \
+             [ "${{ steps.ipad.outcome }}" != "success" ] || \
+             [ "${{ steps.tour.outcome }}" != "success" ]; then
+            echo "Required check failed: t_core=${{ steps.t_core.outcome }} t_agy2=${{ steps.t_agy2.outcome }} t_bridges=${{ steps.t_bridges.outcome }} t_uilogic=${{ steps.t_uilogic.outcome }} build_sim=${{ steps.build_sim.outcome }} smoke=${{ steps.smoke.outcome }} ipad=${{ steps.ipad.outcome }} tour=${{ steps.tour.outcome }}" >&2
             exit 1
           fi
