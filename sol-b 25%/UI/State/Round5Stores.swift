@@ -17,7 +17,8 @@ final class PassTransferStore: ObservableObject {
 
     private var cancellable: AnyCancellable?
 
-    init(coordinator: PassTransferCoordinator = PassTransferCoordinator()) {
+    init(coordinator: PassTransferCoordinator? = nil) {
+        let coordinator = coordinator ?? PassTransferCoordinator()
         self.coordinator = coordinator
         self.cancellable = coordinator.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -60,7 +61,8 @@ final class NearbyJamStore: ObservableObject {
 
     private var cancellable: AnyCancellable?
 
-    init(manager: NearbyJamManager = NearbyJamManager()) {
+    init(manager: NearbyJamManager? = nil) {
+        let manager = manager ?? NearbyJamManager()
         self.manager = manager
         self.cancellable = manager.objectWillChange
             .receive(on: DispatchQueue.main)

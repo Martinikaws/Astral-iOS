@@ -785,12 +785,13 @@ public final class ExtensionPolicyManager: ObservableObject {
     public init(
         extensionsRoot: URL,
         host: LiveExtensionHost? = nil,
-        themeCoordinator: ExtensionThemeCoordinator = ExtensionThemeCoordinator(),
+        themeCoordinator: ExtensionThemeCoordinator? = nil,
         fileManager: FileManager = .default,
         clockMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
     ) {
         self.extensionsRoot = extensionsRoot
         self.host = host ?? LiveExtensionHost(extensionsRoot: extensionsRoot)
+        let themeCoordinator = themeCoordinator ?? ExtensionThemeCoordinator()
         self.themeCoordinator = themeCoordinator
         self.fileManager = fileManager
         self.clockMs = clockMs

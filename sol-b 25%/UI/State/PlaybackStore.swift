@@ -1281,7 +1281,8 @@ final class PlaybackStore: ObservableObject {
                         message: desiredSaved
                             ? "Saved \"\(track.title)\" to Your Episodes."
                             : "Removed \"\(track.title)\" from Your Episodes."
-                    )
+                    ),
+                    autoDismiss: true
                 )
             } catch is CancellationError {
                 return
@@ -1293,7 +1294,8 @@ final class PlaybackStore: ObservableObject {
                         kind: .error,
                         message: failure?.uiDisplayMessage ?? "Could not update saved episodes.",
                         requiresSignIn: failure?.requiresSignIn ?? false
-                    )
+                    ),
+                    autoDismiss: false
                 )
             }
         }

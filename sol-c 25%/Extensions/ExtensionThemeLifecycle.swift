@@ -465,7 +465,8 @@ public final class ExtensionThemeCoordinator: ObservableObject {
     public let surfaceGuard: ProtectedSurfaceGuard
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(surfaceGuard: ProtectedSurfaceGuard = ProtectedSurfaceGuard()) {
+    public init(surfaceGuard: ProtectedSurfaceGuard? = nil) {
+        let surfaceGuard = surfaceGuard ?? ProtectedSurfaceGuard()
         self.surfaceGuard = surfaceGuard
         self.isShielded = surfaceGuard.isProtected
 
