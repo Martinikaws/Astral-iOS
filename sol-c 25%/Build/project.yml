@@ -222,7 +222,7 @@ targets:
       - sdk: Accelerate.framework
       - sdk: AVFoundation.framework
       - sdk: Combine.framework
-      - sdk: Compression.framework
+      - sdk: libcompression.tbd
       - sdk: CoreBluetooth.framework
       - sdk: CoreImage.framework
       - sdk: CoreMedia.framework
