@@ -67,7 +67,7 @@ final class TourTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App did not reach foreground in -astralPreview mode")
         pause(5)
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
-            XCUIDevice.shared.orientation = orientation
+            if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
             pause(3)
             let tag = orientation == .portrait ? "portrait" : "landscape"
             shot(app, "\(tag)-home")
